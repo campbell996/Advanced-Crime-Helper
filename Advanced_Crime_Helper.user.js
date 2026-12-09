@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.14
+// @version      1.2.15
 // @description  Highlight Torn's native Scamming actions and recommended Arson materials.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
@@ -284,7 +284,7 @@ function chooseArsonFuel(fuels, {requirements = [], stage, igniteReady, areas} =
 // Advisory ranking of native game inventory; no real-world fire model.
 const materialIds={'172':'gasoline','1264':'potassium nitrate','1219':'oxygen tank','1457':'kerosene','1458':'diesel','1459':'hydrogen tank','1460':'methane tank','1461':'thermite','1462':'magnesium shavings','544':'lighter','742':'molotov cocktail','255':'flamethrower','1466':'windproof lighter','1235':'blanket','833':'sand','1463':'fire extinguisher'};
 // Only observe native game requests; never issue a request.
-function arsonAttempt(input,init,base){try{const u=new URL(typeof input==='string'?input:input.url,base),b=init?.body,f=typeof b?.get==='function'?b:typeof b==='string'?new URLSearchParams(b):null;const get=k=>u.searchParams.get(k)??f?.get(k);const id=get('value1'),key=materialIds[get('value2')];return get('step')==='attempt'&&get('typeID')==='13'&&get('crimeID')==='331'&&/^\d+$/.test(id||'')&&arsonFuels[key]?{id,key}:null;}catch{return null;}}
+function arsonAttempt(input,init,base){try{const u=new URL(typeof input==='string'?input:input?.url??String(input),base),b=init?.body,f=typeof b?.get==='function'?b:typeof b==='string'?new URLSearchParams(b):null;const get=k=>u.searchParams.get(k)??f?.get(k);const id=get('value1'),key=materialIds[get('value2')];return get('step')==='attempt'&&get('typeID')==='13'&&get('crimeID')==='331'&&/^\d+$/.test(id||'')&&arsonFuels[key]?{id,key}:null;}catch{return null;}}
 function recordArsonPlacement(ledger,attempt,data){if(!attempt||norm(data?.DB?.outcome?.result)!=='success')return false;const old=ledger.get(attempt.id)||{};ledger.set(attempt.id,{...old,[attempt.key]:(old[attempt.key]||0)+1});return true;}
 function mergeArsonResponse(previous,ledger,attempt,data){
  recordArsonPlacement(ledger,attempt,data);
@@ -292,7 +292,7 @@ function mergeArsonResponse(previous,ledger,attempt,data){
  const partial=!!attempt||raw.some(t=>typeof t?.title!=='string'||typeof t?.story!=='string');
  const merged=partial?previous.slice():[];
  for(const row of raw){if(!row||typeof row!=='object')continue;const id=row.subID==null?null:String(row.subID);const old=id===null?null:previous.find(t=>String(t.subID)===id);const t={...old,...row};if(attempt&&id===attempt.id){if(!Object.hasOwn(row,'placements'))delete t.placements;if(!Object.hasOwn(row,'placedMaterials'))delete t.placedMaterials;}if(typeof t.title!=='string'||typeof t.story!=='string')continue;const pos=id===null?-1:merged.findIndex(x=>String(x.subID)===id);if(pos>=0)merged[pos]=t;else merged.push(t);if(id!==null&&(Object.hasOwn(row,'placements')||Object.hasOwn(row,'placedMaterials')))ledger.set(id,{...arsonConfirmed(row).placements});}
- if(!partial&&raw.every(t=>t?.subID!=null&&typeof t.title==='string'&&typeof t.story==='string')){const live=new Set(merged.map(t=>String(t.subID)));for(const id of ledger.keys())if(!live.has(id))ledger.delete(id);}
+ if(!raw.length&&!partial)ledger.clear();while(ledger.size>200)ledger.delete(ledger.keys().next().value);
  return merged.slice(0,200);
 }
 const materialAliases = {'saltpetre':'potassium nitrate','magnesium':'magnesium shavings','oxygen':'oxygen tank','methane':'methane tank','hydrogen':'hydrogen tank','molotov':'molotov cocktail','fire blanket':'blanket'};
@@ -368,13 +368,13 @@ function rankArson(items,job={}){
  return {marks,starter,count,ready:false};
 }
 function parseArsonTargets(data){const raw=data?.DB?.crimesByType?.targets;if(!Array.isArray(raw))return null;return raw.filter(t=>typeof t?.title==='string'&&typeof t?.story==='string').slice(0,200);}
-function arsonTargetForJob(job,targets){const lines=String(job.innerText??job.textContent??'').split(/\n/).map(norm);const scenario=job.querySelector?.('[class*=scenario___]');const titleStory=job.querySelector?.('[class*=titleAndScenario]');const matches=targets.filter(t=>(titleStory&&[norm(t.title+t.story),norm(t.title+' '+t.story)].includes(norm(titleStory.textContent)))||(lines.includes(norm(t.title))&&lines.includes(norm(t.story)))||(scenario&&norm(scenario.textContent)===norm(t.story)&&norm(scenario.previousElementSibling?.textContent)===norm(t.title)));return matches.length===1?matches[0]:null;}
+function arsonTargetForJob(job,targets){const lines=String(job.innerText??job.textContent??'').split(/\n/).map(norm);const scenario=job.querySelector?.('[class*=scenario___]');const titleStory=job.querySelector?.('[class*=titleAndScenario]');const flat=norm(job.innerText??job.textContent??'');const matches=targets.filter(t=>(flat.includes(norm(t.title+' '+t.story))||flat.includes(norm(t.title+t.story)))||(titleStory&&[norm(t.title+t.story),norm(t.title+' '+t.story)].includes(norm(titleStory.textContent)))||(lines.includes(norm(t.title))&&lines.includes(norm(t.story)))||(scenario&&norm(scenario.textContent)===norm(t.story)&&norm(scenario.previousElementSibling?.textContent)===norm(t.title)));return matches.length===1?matches[0]:null;}
 function arsonConfirmed(target){
  const placements={};
  // Only explicit authoritative placement counts, never clicks or stock differences.
  const raw=target?.placedMaterials??target?.placements;
- if(raw&&typeof raw==='object'&&!Array.isArray(raw))for(const [name,n] of Object.entries(raw)){const k=materialAliases[norm(name)]||norm(name);if(arsonFuels[k]&&Number.isSafeInteger(n)&&n>=0)placements[k]=n;}
- if(Array.isArray(raw))for(const entry of raw){const name=norm(entry?.name??entry?.material),k=materialAliases[name]||name,n=entry?.count??entry?.quantity;if(arsonFuels[k]&&Number.isSafeInteger(n)&&n>=0)placements[k]=n;}
+ if(raw&&typeof raw==='object'&&!Array.isArray(raw))for(const [name,n] of Object.entries(raw)){const k=materialIds[name]||materialAliases[norm(name)]||norm(name),count=typeof n==='string'&&/^\d+$/.test(n)?Number(n):n;if(arsonFuels[k]&&Number.isSafeInteger(count)&&count>=0)placements[k]=count;}
+ if(Array.isArray(raw))for(const entry of raw){const name=norm(entry?.name??entry?.material),k=materialIds[entry?.itemID??entry?.itemId??name]||materialAliases[name]||name,rawCount=entry?.count??entry?.quantity,n=typeof rawCount==='string'&&/^\d+$/.test(rawCount)?Number(rawCount):rawCount;if(arsonFuels[k]&&Number.isSafeInteger(n)&&n>=0)placements[k]=n;}
  const samples=Array.isArray(target?.flamesPrefetch)?target.flamesPrefetch.filter(x=>validNum(x?.time)&&validNum(x?.damage)&&x.damage>=0&&x.damage<=100):[];
  return {placements,requiredFuelCount:Number.isSafeInteger(target?.requiredFuelCount)&&target.requiredFuelCount>0?target.requiredFuelCount:null,fuelReady:target?.fuelReady===true,projectedDamage:samples.length?Math.max(...samples.map(x=>x.damage)):null,fireActive:samples.length?!samples[0].stopped:undefined};
 }
@@ -383,7 +383,7 @@ if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale
 const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 // Single instance guard. Do not pretend to install if an old copy is already active.
 const oldInstance=Object.keys(w).some(k=>/^__BFTD_ACH_\d+__$/.test(k)&&w[k]===true);
-if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.14] Another ACH instance is active; disable old copies and reload.');return;}
+if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.15] Another ACH instance is active; disable old copies and reload.');return;}
 w.__BFTD_ACH_1211__=true;
 const counters={requests:0,responses:0,scamResponses:0,arsonResponses:0,skipped:0,errors:0,renders:0,matchedRows:0,inventorySlots:0};
 let runtimeError=null;
@@ -391,7 +391,7 @@ let runtimeError=null;
 let state={targets:[]},seq=0,highlighted=new Map(),epoch=0,interaction=Date.now(),needsRefresh=false;
 let windowFocused;
 let arsonMarks = new Map(), arsonTargets = [], arsonError=null;
-let arsonSelectionCache=new Map(), arsonPlacementLedger=new Map();
+let arsonSelectionCache=new Map(), arsonPlacementLedger=new Map(), arsonPendingPlace=null;
 const interactionWindow = 60000;
 const waiting = new Set();
 const focusWaiters = new Set();
@@ -440,7 +440,7 @@ if (typeof original === 'function') {
   }
 
   let bodyCopy;
-  if (!info.type && init?.body == null && input?.body && typeof input.clone === 'function') {
+  if ((!info.type || arsonHash()) && init?.body == null && input?.body && typeof input.clone === 'function') {
    try { bodyCopy = input.clone(); } catch {}
   }
   const requestEpoch = epoch, routeType = arsonHash()?'13':'12';
@@ -465,7 +465,7 @@ if (typeof original === 'function') {
     const data = await copy.json();
     counters.responses++;
     if (!stillCurrent()) return;
-    if(routeType==='13'){let attempt=arsonAttempt(input,init,location.href);if(!attempt&&arsonBody){try{const f=arsonBody.headers.get('content-type')?.includes('multipart/form-data')?await arsonBody.formData():await arsonBody.text();attempt=arsonAttempt(input,{body:f},location.href);}catch{}}if(!stillCurrent())return;const targets=(type==='13'||attempt||data?.DB?.crimesByType?.targets?.some?.(t=>t?.title&&t?.story&&('flamesPrefetch' in t||'placedMaterials' in t||'placements' in t)))?mergeArsonResponse(arsonTargets,arsonPlacementLedger,attempt,data):null;if(targets!==null){counters.arsonResponses++;arsonTargets=targets;for(const older of waiting)if(older<=n)waiting.delete(older);}} else {const targets = scammingPayload(data, type) ? mergeScamUpdate(data, state.targets) : null; if(targets!==null){counters.scamResponses++;updateTargets(n,targets);}}
+    if(routeType==='13'){let attempt=arsonAttempt(input,init,location.href);if(!attempt&&arsonBody){try{const f=arsonBody.headers.get('content-type')?.includes('multipart/form-data')?await arsonBody.formData():await arsonBody.text();attempt=arsonAttempt(input,{body:f},location.href);}catch{}}if(!stillCurrent())return;const targets=(type==='13'||attempt||data?.DB?.crimesByType?.targets?.some?.(t=>t?.title&&t?.story&&('flamesPrefetch' in t||'placedMaterials' in t||'placements' in t)))?mergeArsonResponse(arsonTargets,arsonPlacementLedger,attempt,data):null;if(targets!==null){counters.arsonResponses++;arsonTargets=targets;}} else {const targets = scammingPayload(data, type) ? mergeScamUpdate(data, state.targets) : null; if(targets!==null){counters.scamResponses++;updateTargets(n,targets);}}
    } catch {
     counters.errors++;
    } finally {
@@ -503,7 +503,7 @@ if(w.XMLHttpRequest?.prototype){
   this.addEventListener('loadend',()=>{try{if(epoch!==requestEpoch||!waiting.has(n)||!interacting()||this.status<200||this.status>=300)return;
     const data=this.responseType==='json'?this.response:!this.responseType||this.responseType==='text'?JSON.parse(this.responseText):null;if(!data)return;counters.responses++;
     if(routeType==='12'&&scammingPayload(data,info.type)){const targets=mergeScamUpdate(data,state.targets);if(targets!==null){counters.scamResponses++;updateTargets(n,targets);}}
-    else if(routeType==='13'&&info.type==='13'){const targets=mergeArsonResponse(arsonTargets,arsonPlacementLedger,arsonAttempt(m.url,{body},location.href),data);if(targets!==null){counters.arsonResponses++;arsonTargets=targets;for(const older of waiting)if(older<=n)waiting.delete(older);}}
+    else if(routeType==='13'&&info.type==='13'){const targets=mergeArsonResponse(arsonTargets,arsonPlacementLedger,arsonAttempt(m.url,{body},location.href),data);if(targets!==null){counters.arsonResponses++;arsonTargets=targets;}}
    }catch{counters.errors++;}finally{waiting.delete(n);schedule();}},{once:true});
   try{return Reflect.apply(send,this,arguments);}catch(error){waiting.delete(n);throw error;}
  };
@@ -541,7 +541,7 @@ function style() {
  `;
  (document.head || document.documentElement).append(sheet);
 }
-function clearArsonNotes(){arsonMarks=syncArson(arsonMarks,new Map());arsonSelectionCache=new Map();}
+function clearArsonNotes(){arsonMarks=syncArson(arsonMarks,new Map());arsonSelectionCache=new Map();arsonPendingPlace=null;}
 function cleanup(){highlighted=syncHighlights(highlighted,new Map());clearArsonNotes();}
 function arsonJobInfo(job) {
  const requirements = [...job.querySelectorAll('[role=img][class*="requestIcon___"][aria-label], [class*=requestIcon_][title], [class*=requestIcon_][aria-label]')]
@@ -701,8 +701,12 @@ function arsonInventory(selector){
 function arsonRowIdentity(job){
  const story=job.querySelector('[class*=scenario___]');
  if(story)return norm(story.previousElementSibling?.textContent)+'|'+norm(story.textContent);
- const titleStory=job.querySelector('[class*=titleAndScenario]');if(titleStory&&norm(titleStory.textContent))return 'story:'+norm(titleStory.textContent);
- const target=arsonTargetForJob(job,arsonTargets);return job.getAttribute('data-target-id')||job.getAttribute('data-sub-id')||(target?.subID!=null?'target:'+target.subID:'');
+ const titleStory=job.querySelector('[class*=titleAndScenario]');if(titleStory&&titleStory.children.length>=2)return norm(titleStory.children[0].textContent)+'|'+norm(titleStory.children[1].textContent);
+ const target=arsonTargetForJob(job,arsonTargets);if(target?.title&&target?.story)return norm(target.title)+'|'+norm(target.story);
+ const id=job.getAttribute('data-target-id')||job.getAttribute('data-sub-id');if(id)return 'target:'+id;
+ // A plain title + story can survive a React redraw even if hashed class names change.
+ const lines=String(job.innerText??'').split(/\n/).map(norm).filter(x=>/[a-z]/.test(x)&&!arsonActionName(x)&&!/^\d|^success$|^failure$/.test(x));
+ return lines.length>=2?lines[0]+'|'+lines[1]:'';
 }
 function arsonVisualTokens(node){
  const tokens=new Set();
@@ -724,13 +728,15 @@ function arsonSelectedMaterial(node,items,prior){
  const unique=new Set(tokens.flatMap(t=>{const matching=items.filter(m=>m.tokens?.includes(t));return matching.length===1?[matching[0]]:[];}));
  if(unique.size===1)return [...unique][0];if(unique.size>1)return null;
  // Last resort: a visible stock badge unique in this job's last observed menu.
- const stock=visibleStock(node,node);if(!(stock>0)){if(prior?.manual&&items.some(m=>m.key===prior.key&&['igniter','damper'].includes(m.kind))&&node.querySelector('img,svg,[style*=background]')&&!/^(?:\+|lock|locked)$/.test(norm(node.textContent)))return items.find(m=>m.key===prior.key);return null;}
- const byStock=items.filter(m=>m.owned===stock);if(byStock.length===1)return byStock[0];
+ const stock=visibleStock(node,node);if(!(stock>0)){if(stock===0&&prior?.keepAfterPlace&&prior.stock===1&&node.querySelector('img,svg,[style*=background]'))return items.find(m=>m.key===prior.key)||null;if(prior?.manual&&items.some(m=>m.key===prior.key&&['igniter','damper'].includes(m.kind))&&node.querySelector('img,svg,[style*=background]')&&!/^(?:\+|lock|locked)$/.test(norm(node.textContent)))return items.find(m=>m.key===prior.key);return null;}
+ const byStock=items.filter(m=>m.owned===stock);
+ if(prior?.key&&Number.isSafeInteger(prior.stock)&&prior.stock===stock+1&&prior.keepAfterPlace){const known=items.find(m=>m.key===prior.key);if(known)return known;}
+ if(byStock.length===1)return byStock[0];
  // A known selected item with a one-unit stock change may survive native row replacement. This is identity evidence only, not placement evidence.
  if(!byStock.length&&prior&&prior.stock===stock+1){const matches=items.filter(m=>m.owned===stock+1);if(matches.length===1&&matches[0].key===prior.key)return matches[0];}
  return null;
 }
-function arsonSelectedSlot(job,items,menus,prior){
+function arsonSelectedSlot(job,items,menus,prior,slotRect){
  const actions=[...job.querySelectorAll('button,[role=button]')].filter(e=>visible(e)&&actionLabel(e).some(x=>arsonActionName(x))&&!menus.some(m=>m.contains(e)));
  const candidates=[];
  for(const action of actions){const a=action.getBoundingClientRect();
@@ -742,15 +748,53 @@ function arsonSelectedSlot(job,items,menus,prior){
    candidates.push({node,material,score:Math.max(0,gap)*3+Math.abs((r.top+r.bottom-a.top-a.bottom)/2)*4-r.width*r.height/500});
   }
  }
- candidates.sort((a,b)=>a.score-b.score);return candidates[0]||null;
+ candidates.sort((a,b)=>a.score-b.score);if(candidates.length)return candidates[0];
+ // The native PLACE control may temporarily become a spinner or be removed.
+ // Recover the prior slot only in the same job and only with material evidence.
+ if(!slotRect||!prior)return null;
+ const j=job.getBoundingClientRect();
+ for(const node of job.querySelectorAll('[class*=itemCellWrap], [class*=itemCell_], button, [role=button], div,span,li,a')){
+  if(!visible(node)||menus.some(m=>m.contains(node)||node.contains(m)))continue;
+  const r=node.getBoundingClientRect();if(Math.abs(r.left-j.left-slotRect.x)>9||Math.abs(r.top-j.top-slotRect.y)>12||Math.abs(r.width-slotRect.w)>12||Math.abs(r.height-slotRect.h)>12)continue;
+  const material=arsonSelectedMaterial(node,items,prior);if(material)return {node,material};
+ }
+ return null;
+}
+// Native visible result fallback when the response schema is not recognized.
+// Requires a real manual PLACE, a newly displayed SUCCESS result, and exactly
+// one unit consumed from the same selected material. Never count clicks alone.
+function arsonResultBadges(){
+ const nodes=[...document.querySelectorAll('div,span,p,strong,h2,h3,h4')].filter(e=>!e.childElementCount&&visible(e)&&/^(?:success|failure|fail|critical failure|critical fail)$/.test(norm(e.textContent)));
+ return nodes.map(node=>({node,result:norm(node.textContent)}));
+}
+function arsonUiConfirmation(cached,selected,stock,info){
+ const pending=arsonPendingPlace;if(!pending||pending.cache!==cached||pending.key!==selected.material.key||Date.now()-pending.time>15000)return;
+ const fresh=arsonResultBadges().filter(x=>!pending.before.some(y=>y.node===x.node&&y.result===x.result));
+ if(fresh.some(x=>x.result!=='success')){arsonPendingPlace=null;return;}
+ if(fresh.length!==1||fresh[0].result!=='success'||!Number.isSafeInteger(stock)||stock!==pending.stock-1)return;
+ // Do not add twice when the native response already counted this placement.
+ const count=Math.max(pending.count+1,info.placements[pending.key]||0,cached.uiPlacements?.[pending.key]||0);
+ cached.uiPlacements={...cached.uiPlacements,[pending.key]:count};info.placements[pending.key]=count;
+ arsonPendingPlace=null;schedule();
+}
+function arsonCachedInfo(info,cached,targetId){
+ if(!cached)return info;
+ const tracked=cached.targetId!=null?arsonPlacementLedger.get(String(cached.targetId)):null;
+ for(const source of [tracked,cached.uiPlacements])if(source)for(const [key,n] of Object.entries(source))info.placements[key]=Math.max(info.placements[key]||0,n);
+ if(info.requiredFuelCount==null&&cached.lastInfo?.requiredFuelCount!=null&&targetId==null)info.requiredFuelCount=cached.lastInfo.requiredFuelCount;
+ return info;
 }
 function arsonMirrorSelection(job,items,info,menus,next,openAdvice,cached){
- const selected=arsonSelectedSlot(job,items,menus,cached?.selected);if(!selected)return;
+ const selected=arsonSelectedSlot(job,items,menus,cached?.selected,cached?.slotRect);if(!selected)return;
+ // Remember relative geometry, not the replaced DOM node.
+ const r=selected.node.getBoundingClientRect(),j=job.getBoundingClientRect();if(cached)cached.slotRect={x:r.left-j.left,y:r.top-j.top,w:r.width,h:r.height};
  const stock=visibleStock(selected.node,selected.node);
+ if(cached)arsonUiConfirmation(cached,selected,stock,info);
  // Update visible inventory count, but never use a decrease to infer a successful placement.
  const current=items.map(m=>m.key===selected.material.key&&stock!==null?{...m,owned:stock}:m);
- if(cached){cached.items=current;cached.selected={key:selected.material.key,stock,manual:cached.selected?.key===selected.material.key&&cached.selected?.manual};}
+ if(cached){cached.items=current;cached.selected={key:selected.material.key,stock,manual:cached.selected?.key===selected.material.key&&cached.selected?.manual,keepAfterPlace:cached.selected?.key===selected.material.key&&cached.selected?.keepAfterPlace};}
  const advice=openAdvice||rankArson(current,{...info,previewSupport:true});const color=advice.marks.get(selected.material.key);
+ if(cached){cached.lastInfo=info;cached.lastColor=color;cached.lastAdvice={count:advice.count,starter:advice.starter,ready:advice.ready};}
  if(color)next.set(selected.node,color);
 }
 function renderArson(board){
@@ -762,34 +806,59 @@ function renderArson(board){
  for(const selector of menus){
   const {materials,locked}=arsonInventory(selector);counters.inventorySlots=materials.length+locked.length;if(!materials.length&&!locked.length)continue;
   const job=arsonJobForSelector(selector,board)|| (board!==document?arsonJobForSelector(selector,document):null);
-  const info=job?arsonJobInfo(job):null;
+  const rawInfo=job?arsonJobInfo(job):null;const identity=job&&(arsonRowIdentity(job)||job);const targetId=job&&arsonTargetForJob(job,arsonTargets)?.subID;let previous=identity&&arsonSelectionCache.get(identity);if(previous?.targetId!=null&&targetId!=null&&String(previous.targetId)!==String(targetId))previous=null;const info=rawInfo?arsonCachedInfo(rawInfo,previous,targetId):null;
   // An open selector can still show native requested/recommended flags; do not claim a job match or red transition if ambiguous.
   const advisory={...(info?.stage?info:{stage:'place',requirements:[]}),previewSupport:true};
   const advice=rankArson(materials,advisory);
   for(const m of materials){const color=advice.marks.get(m.key);if(color){next.set(m.button,color);const wrap=m.button.closest('[class*=itemCellWrap]')||m.wrap;if(wrap&&selector.contains(wrap)&&visible(wrap)&&wrap!==m.button&&wrap.getBoundingClientRect().width>=m.button.getBoundingClientRect().width-2&&wrap.getBoundingClientRect().height<=m.button.getBoundingClientRect().height+24)next.set(wrap,color);}}
   if(!advice.ready&&!advice.damp){const green=materials.find(m=>advice.marks.get(m.key)==='green'&&arsonFuels[m.key]);if(green)for(const x of locked)if(arsonFuels[x.key])next.set(x.button,x.kind===green.kind?'yellow':'orange');}
   for(const x of locked)if(x.kind==='igniter'||x.kind==='damper'){next.set(x.button,'orange');if(x.wrap&&visible(x.wrap))next.set(x.wrap,'orange');}
-  if(job&&info?.stage&&materials.length){const items=arsonMaterialSnapshot(materials),identity=arsonRowIdentity(job)||job;const targetId=arsonTargetForJob(job,arsonTargets)?.subID;const previous=arsonSelectionCache.get(identity);const same=previous&&(previous.targetId==null||targetId==null||String(previous.targetId)===String(targetId));const cached={items,selected:same?previous.selected:undefined,targetId};arsonSelectionCache.set(identity,cached);processed.add(job);arsonMirrorSelection(job,items,info,menus,next,advice,cached);}
+  if(job&&info?.stage&&materials.length){const items=arsonMaterialSnapshot(materials),cached=previous||{};cached.items=items;cached.targetId=targetId??cached.targetId;arsonSelectionCache.set(identity,cached);processed.add(job);arsonMirrorSelection(job,items,info,menus,next,advice,cached);}
  }
  // Retain selected-slot colour after the picker closes. Recompute from current job
  // requirements and confirmed placement data, not from a cached colour or timer.
  for(const job of board.querySelectorAll(arsonRows)){
   if(processed.has(job)||!visible(job))continue;
   const identity=arsonRowIdentity(job)||job;const cached=arsonSelectionCache.get(identity);if(!cached)continue;
-  const info=arsonJobInfo(job);const targetId=arsonTargetForJob(job,arsonTargets)?.subID;if(!info.stage||(cached.targetId!=null&&targetId!=null&&String(cached.targetId)!==String(targetId))){arsonSelectionCache.delete(identity);continue;}if(targetId!=null)cached.targetId=targetId;
+  let info=arsonJobInfo(job);const targetId=arsonTargetForJob(job,arsonTargets)?.subID;if(cached.targetId!=null&&targetId!=null&&String(cached.targetId)!==String(targetId)){arsonSelectionCache.delete(identity);continue;}if(targetId!=null)cached.targetId=targetId;
+  // Transient render states are not a completed job. Keep the prior stage only
+  // when the selected material is still visibly present (checked by mirror).
+  // Explicit non-material actions invalidate the old selection.
+  const terminal=[...job.querySelectorAll('button,[role=button]')].filter(visible).some(e=>actionLabel(e).some(t=>/^(inquire|breach|plant|collect|finish)(?:\s+\d+)?$/.test(t)));
+  if(terminal&&!info.stage){arsonSelectionCache.delete(identity);continue;}
+  if(!info.stage&&!cached.lastInfo?.stage)continue;
+  if(!info.stage)info={...cached.lastInfo,...info,stage:cached.lastInfo.stage,requirements:info.requirements.length?info.requirements:cached.lastInfo.requirements};
+  // If a sparse update temporarily loses target metadata, the confirmed local
+  // ledger is still linked by the previously matched native target ID.
+  info=arsonCachedInfo(info,cached,targetId);
   arsonMirrorSelection(job,cached.items,info,menus,next,undefined,cached);
  }
- const live=new Set([...board.querySelectorAll(arsonRows)].filter(visible).map(j=>arsonRowIdentity(j)||j));for(const key of arsonSelectionCache.keys())if(!live.has(key))arsonSelectionCache.delete(key);
+ // Native virtual lists can briefly unmount rows during PLACE or scrolling.
+ // Keep bounded job-keyed state; only paint nodes that are currently visible.
+ // Reset on route change or a confirmed different job ID.
+ while(arsonSelectionCache.size>200)arsonSelectionCache.delete(arsonSelectionCache.keys().next().value);
  if(next.size)style();arsonMarks=syncArson(arsonMarks,next);
 }
 // Arson only: remember which visible inventory cell the player manually selects.
 document.addEventListener('click',e=>{
  if(!e.isTrusted||!arsonHash()||!active())return;
- try{for(const menu of inventoryMenus()){
+ try{
+ const action=e.target?.closest?.('button,[role=button]');
+ if(action&&actionLabel(action).some(t=>arsonActionName(t)==='place')){
+  arsonPendingPlace=null;
+  const job=action.closest(arsonRows);const cached=job&&arsonSelectionCache.get(arsonRowIdentity(job)||job);
+  if(cached?.selected){cached.selected.keepAfterPlace=true;
+   if(arsonFuels[cached.selected.key]&&Number.isSafeInteger(cached.selected.stock)&&cached.selected.stock>0){
+    const info=arsonCachedInfo(arsonJobInfo(job),cached,cached.targetId);
+    arsonPendingPlace={cache:cached,key:cached.selected.key,stock:cached.selected.stock,count:info.placements[cached.selected.key]||0,time:Date.now(),before:arsonResultBadges()};
+   }
+  }
+ }else if(action&&actionLabel(action).some(t=>arsonActionName(t)||/^(?:inquire|breach|plant|collect|finish)(?:\s+\d+)?$/.test(t)))arsonPendingPlace=null;
+ for(const menu of inventoryMenus()){ 
   if(!menu.contains(e.target))continue;const job=arsonJobForSelector(menu,document);if(!job)continue;
   const {materials}=arsonInventory(menu);const selected=materials.find(m=>m.button.contains(e.target)||m.wrap?.contains(e.target));if(!selected||selected.locked||selected.owned<=0)continue;
   const identity=arsonRowIdentity(job)||job,items=arsonMaterialSnapshot(materials);
-  arsonSelectionCache.set(identity,{items,selected:{key:selected.key,stock:selected.owned,manual:true},targetId:arsonTargetForJob(job,arsonTargets)?.subID});
+  arsonSelectionCache.set(identity,{...arsonSelectionCache.get(identity),items,selected:{key:selected.key,stock:selected.owned,manual:true},targetId:arsonTargetForJob(job,arsonTargets)?.subID??arsonSelectionCache.get(identity)?.targetId});
  }}catch{};
 },true);
 function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.calibration,t.expire]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,'cash'));}return solutionCache.get(k);}
@@ -839,6 +908,7 @@ function resetRoute() {
  cleanup();
 }
 function suspend() {
+ if(arsonHash())arsonPendingPlace=null;
  if (waiting.size) {if(arsonHash())arsonTargets=[];else needsRefresh=true;}
  invalidateRequests();
  interaction = 0;
@@ -880,9 +950,9 @@ setInterval(() => {
 }, 1000);
 // Retry visible native DOM markers on either crime; no network polling.
 setInterval(()=>{if(active()&&(arsonHash()||scammingHash()||!location.hash))schedule();},750);
-w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.14',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&Object.hasOwn(tiers,methodKey(t.scamMethod))).length};};
+w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.15',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&Object.hasOwn(tiers,methodKey(t.scamMethod))).length};};
 // A trusted hotkey captures structural counts while the game, not DevTools, has focus.
 document.addEventListener('keydown',e=>{if(e.isTrusted&&e.altKey&&e.shiftKey&&e.code==='KeyD'&&active()){try{const report=w.ACH_DIAGNOSTICS();console.info('[ACH diagnostic] '+JSON.stringify(report));}catch{console.info('[ACH diagnostic] Failed to inspect active layout');}}},true);
-console.info('[ACH 1.2.14] Loaded. Alt+Shift+D in the game logs structural counts.');
+console.info('[ACH 1.2.15] Loaded. Alt+Shift+D in the game logs structural counts.');
 schedule();
 })();
