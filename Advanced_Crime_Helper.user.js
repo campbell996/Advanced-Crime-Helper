@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.4
-// @description  Highlight the native Scamming action that prioritizes the $$$ payout.
+// @version      1.2.5
+// @description  Highlight Torn's native Scamming actions and recommended Arson fuel.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
 // @match        https://torn.com/loader.php*
@@ -162,8 +162,9 @@ async function requestType(copy) {
 function visible(e){return !!e&&e.isConnected!==false&&e.getClientRects().length>0&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none'&&!e.closest('[hidden], [aria-hidden=true]');}
 function usable(e){return visible(e)&&!e.disabled&&!e.matches('[disabled], [aria-disabled=true], [class*=disabled___]')&&!e.closest('[disabled], [aria-disabled=true], [inert], [class*=disabled___]');}
 function actionLabel(e){return [e.getAttribute('aria-label'),e.getAttribute('title'),e.textContent].map(norm).filter(Boolean);}
-function nativeAction(card,sol){
+function nativeAction(card,sol,keepWhileBusy){
  if(!sol)return null;
+ const available = button => usable(button) || (keepWhileBusy?.(button) && visible(button));
  if (Number.isInteger(sol.index) && sol.index >= 0 && sol.index < 5) {
   const elements = [...card.querySelectorAll('.response-type-button')];
   const visibleButtons = elements.filter(visible);
@@ -173,12 +174,12 @@ function nativeAction(card,sol){
   const buttons = completeGroup ? elements : visibleButtons;
   if (buttons.length !== 5) return null;
   const target = buttons[sol.index];
-  return usable(target) ? target : null;
+  return available(target) ? target : null;
  }
- if(sol.concern?.some(x=>x.viable)){const buttons=[...card.querySelectorAll('button, [role=button]')].filter(e=>usable(e)&&actionLabel(e).includes('resolve concern'));return buttons.length===1?buttons[0]:null;}
+ if(sol.concern?.some(x=>x.viable)){const buttons=[...card.querySelectorAll('button, [role=button]')].filter(e=>available(e)&&actionLabel(e).includes('resolve concern'));return buttons.length===1?buttons[0]:null;}
  return null;
 }
-function syncHighlights(previous,next){for(const e of previous)if(!next.has(e)){e.classList.remove('ach-recommend');e.removeAttribute?.('data-ach-next');}for(const e of next){if(!e.classList.contains('ach-recommend'))e.classList.add('ach-recommend');if(e.getAttribute('data-ach-next')!=='1')e.setAttribute?.('data-ach-next','1');}return next;}
+function syncHighlights(previous,next){for(const e of previous.keys())if(!next.has(e)){e.classList.remove('ach-recommend');e.removeAttribute?.('data-ach-next');}for(const e of next.keys()){if(!e.classList.contains('ach-recommend'))e.classList.add('ach-recommend');if(e.getAttribute('data-ach-next')!=='1')e.setAttribute?.('data-ach-next','1');}return next;}
 function parseTargets(data,previous=[]){const raw=data?.DB?.crimesByType?.targets;if(!Array.isArray(raw))return null;return raw.filter(x=>x&&typeof x==='object'&&typeof x.email==='string'&&x.email.includes('@')).slice(0,200).map(x=>{const t={subID:x.subID??x.id,email:x.email,scamMethod:String(x.scamMethod??''),pip:x.pip??(x.new&&goodBoard(x.bar)?0:undefined),bar:goodBoard(x.bar)?x.bar.map(norm):null,multiplierUsed:x.multiplierUsed??0,expire:x.expire,turns:x.turns??0,temptationAttempt:x.temptationAttempt,sensitivityAttempt:x.sensitivityAttempt,hesitationAttempt:x.hesitationAttempt,concernAttempt:x.concernAttempt};const matches=x.new?[]:previous.filter(old=>sameTarget(old,t));return observeTarget(matches.length===1?matches[0]:null,t);});}
 function targetForCard(card, items) {
  const addresses = new Set(items.map(t => norm(t.email)));
@@ -193,17 +194,94 @@ function targetForCard(card, items) {
 }
 function scammingPayload(data,type){return String(type)==='12'||(!type&&Array.isArray(data?.DB?.crimesByType?.targets)&&data.DB.crimesByType.targets.some(t=>t&&Object.prototype.hasOwnProperty.call(tiers,methodKey(t.scamMethod))));}
 
-if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload};return;}
-const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_124__||w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_124__=true;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
-let state={targets:[]},seq=0,highlighted=new Set(),epoch=0,interaction=Date.now(),needsRefresh=false;
+// Torn Arson's native inventory labels and job requirements. The guide's counts are starter estimates.
+const arsonFuels = {
+ gasoline: ['Gasoline', 'liquid'], diesel: ['Diesel', 'liquid'], kerosene: ['Kerosene', 'liquid'],
+ 'potassium nitrate': ['Potassium Nitrate', 'solid'], 'magnesium shavings': ['Magnesium Shavings', 'solid'], thermite: ['Thermite', 'solid'],
+ 'oxygen tank': ['Oxygen Tank', 'gas'], 'methane tank': ['Methane Tank', 'gas'], 'hydrogen tank': ['Hydrogen Tank', 'gas'],
+};
+const arsonMotives = new Set(['vendetta','business','emotional','intimidation','cover-up','criminal','superstition','ideological','redevelopment','fraud']);
+function parseArsonFuel(text) {
+ const match = norm(text).match(/^(.+?)\s+(\d+(?:[, ]\d{3})*)\s+owned(?:[ ,]+(recommended|requested))?$/);
+ if (!match || !Object.prototype.hasOwnProperty.call(arsonFuels, match[1])) return null;
+ const owned = Number(match[2].replace(/[, ]/g, ''));
+ if (!Number.isSafeInteger(owned) || owned <= 0) return null;
+ const [name, kind] = arsonFuels[match[1]];
+ return {key:match[1], name, kind, owned, flag:match[3]};
+}
+function chooseArsonFuel(fuels, {requirements = [], stage, igniteReady, areas} = {}) {
+ const conditions = requirements.map(norm);
+ if (stage === 'place' && igniteReady && !conditions.length) return null;
+ const lowSuspicion = conditions.some(text => /insurance claim|accidental cause/.test(text));
+ const suspicious = conditions.some(text => /highly suspicious|high.suspicion/.test(text));
+ const highVisibility = conditions.some(text => /high.visibility/.test(text));
+ const total = conditions.some(text => /total destruction/.test(text));
+ const capped = conditions.some(text => /maximum damage|damage range|less than|under \d/.test(text));
+ const specific = conditions.filter(text => /accelerant/.test(text));
+ const categories = specific.map(text => /\bliquids?\b/.test(text) ? 'liquid' : /\bsolids?\b/.test(text) ? 'solid' : /\b(?:gaseous|gases|gas)\b/.test(text) ? 'gas' : null);
+ const options = fuels.filter(fuel => categories.every(category => category ? fuel.kind === category : Boolean(fuel.flag)));
+ if (!options.length || (lowSuspicion && suspicious)) return null;
+
+ let priority;
+ if (lowSuspicion) priority = stage === 'stoke' ? ['oxygen tank','methane tank','potassium nitrate','kerosene'] : ['kerosene','methane tank','hydrogen tank','oxygen tank','potassium nitrate'];
+ else if (highVisibility) priority = ['diesel','magnesium shavings'];
+ else if (suspicious) priority = stage === 'stoke' ? ['magnesium shavings','gasoline'] : ['gasoline','magnesium shavings'];
+ else if (stage === 'stoke') priority = ['oxygen tank','potassium nitrate','diesel','hydrogen tank'];
+ else if (stage === 'place') priority = ['gasoline','diesel','kerosene','hydrogen tank','methane tank','oxygen tank','potassium nitrate'];
+ else priority = [];
+
+ const preferred = flag => options.find(fuel => fuel.flag === flag);
+ const fallback = priority.map(key => options.find(fuel => fuel.key === key)).find(Boolean);
+ // A marked native material takes precedence. With a known type restriction, any remaining option fits it.
+ let fuel = preferred('requested') || preferred('recommended');
+ if (!fuel && (!capped || stage !== 'stoke')) {
+  fuel = fallback || (categories.length && categories.every(Boolean) ? options[0] : undefined);
+ }
+ if (!fuel) return null;
+
+ let starterTotal = null;
+ if (stage === 'place' && !capped) {
+  if (total && conditions.length === 1 && fuel.kind === 'liquid' && Number.isInteger(areas) && areas >= 1 && areas <= 5) {
+   starterTotal = Math.min(5, areas + 1);
+  } else if (!conditions.length && fuel.kind === 'liquid') {
+   starterTotal = 1;
+  }
+ }
+ return {fuel, starterTotal};
+}
+
+if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload,parseArsonFuel,chooseArsonFuel};return;}
+const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_125__||w.__BFTD_ACH_124__||w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_125__=true;w.__BFTD_ACH_124__=true;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
+let state={targets:[]},seq=0,highlighted=new Map(),epoch=0,interaction=Date.now(),needsRefresh=false;
+let windowFocused;
+let arsonNotes = new Map();
+const interactionWindow = 60000;
 const waiting = new Set();
+const focusWaiters = new Set();
 const solutionCache = new Map();
 const onCrimes=()=>new URLSearchParams(location.search).get('sid')==='crimes';
-const active=()=>document.visibilityState==='visible'&&document.hasFocus()&&onCrimes();
-// Recent interaction only; no background response processing or requests.
-const interacting=()=>active()&&Date.now()-interaction<=60000;
+const visibleCrimes=()=>document.visibilityState==='visible'&&onCrimes();
+const active=()=>visibleCrimes()&&(windowFocused??document.hasFocus());
+const recent=()=>Date.now()-interaction<=interactionWindow;
+const interacting=()=>active()&&recent();
+const awaitingFocus=()=>windowFocused===undefined&&visibleCrimes()&&recent();
 const root=()=>document.querySelector('.scamming-root, [class*=scammingRoot___]');
 const scammingHash=()=>location.hash.toLowerCase().includes('scamming')||/typeid=12(?:\D|$)/i.test(location.hash);
+const arsonHash=()=>/^#\/?arson(?:[/?&]|$)|(?:^|[?&#])typeid=13(?:[&#]|$)/i.test(location.hash);
+function waitForFocus() {
+ return new Promise(resolve => {
+  const finish = () => {
+   clearTimeout(timer);
+   focusWaiters.delete(finish);
+   resolve();
+  };
+  const timer = setTimeout(finish, Math.max(0, interaction + interactionWindow - Date.now()));
+  focusWaiters.add(finish);
+ });
+}
+function releaseFocusWaiters() {
+ for (const finish of focusWaiters) finish();
+}
 function updateTargets(n, targets) {
  // A confirmed Scamming response supersedes older requests even if they settle later.
  for (const older of waiting) if (older <= n) waiting.delete(older);
@@ -215,9 +293,9 @@ if (typeof original === 'function') {
  w.fetch = function (...args) {
   const [input, init] = args;
   const info = requestInfo(input, init, location.href);
-  if (!info || (info.type && info.type !== '12') || !onCrimes()) return Reflect.apply(original, this, args);
+  if (!info || (info.type && info.type !== '12') || !onCrimes() || arsonHash()) return Reflect.apply(original, this, args);
   const n = ++seq;
-  if (!interacting()) {
+  if (!interacting() && !awaitingFocus()) {
    updateTargets(n, null);
    cleanup();
    return Reflect.apply(original, this, args);
@@ -228,18 +306,20 @@ if (typeof original === 'function') {
    try { bodyCopy = input.clone(); } catch {}
   }
   const requestEpoch = epoch;
-  const stillCurrent = () => epoch === requestEpoch && waiting.has(n) && interacting();
+  const pending = () => epoch === requestEpoch && waiting.has(n);
+  const stillCurrent = () => pending() && interacting();
   waiting.add(n);
-  cleanup();
 
   async function readResponse(response) {
    let copy;
    try {
-    if (!stillCurrent()) return;
+    if (!pending() || (!interacting() && !awaitingFocus())) return;
     // Torn may start reading its response as soon as this function yields.
     if (response?.ok) {
      try { copy = response.clone(); } catch {}
     }
+    if (!active()) await waitForFocus();
+    if (!stillCurrent()) return;
     const type = info.type || (bodyCopy ? await requestType(bodyCopy) : null);
     if (!stillCurrent() || (type && type !== '12')) return;
     if (!copy) {
@@ -293,6 +373,21 @@ function style() {
                0 0 13px 6px rgba(103, 255, 54, .8),
                0 0 24px 8px rgba(103, 255, 54, .45) !important;
   }
+  .ach-fuel-note {
+   display: block;
+   width: fit-content;
+   max-width: 100%;
+   box-sizing: border-box;
+   margin: 6px 0;
+   padding: 4px 8px;
+   border: 1px solid #8bff36;
+   border-radius: 4px;
+   background: #17220f;
+   color: #f1ffdb;
+   font-size: 12px;
+   line-height: 1.35;
+   font-weight: 600;
+  }
   @media (forced-colors: active) {
    [data-ach-next="1"], .ach-recommend {
     outline-color: Highlight !important;
@@ -301,19 +396,136 @@ function style() {
  `;
  (document.head || document.documentElement).append(sheet);
 }
-function cleanup(){highlighted=syncHighlights(highlighted,new Set());}
-function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.calibration,t.expire]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,'cash'));}return solutionCache.get(k);}
-function render(){if(!interacting()||waiting.size||needsRefresh){cleanup();return;}const r=root();if(!r){cleanup();return;}style();const next=new Set();
- for(const card of r.querySelectorAll('.crime-option')){if(!visible(card))continue;const t=targetForCard(card,state.targets);if(!t||!t.bar)continue;
- const target=nativeAction(card,cachedAdvice(t));if(target)next.add(target);
- }highlighted=syncHighlights(highlighted,next);
+function clearArsonNotes() {
+ for (const note of arsonNotes.values()) note.remove();
+ arsonNotes.clear();
 }
-let pending=false;function schedule(){if(pending||!interacting())return;pending=true;setTimeout(()=>{pending=false;if(interacting())render();else cleanup();},80);}
-function start(){schedule();const obs=new MutationObserver(()=>{if(interacting())schedule();});obs.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','aria-label','title','hidden','inert','open','data-ach-next']});setInterval(()=>{if(!interacting()){if(highlighted.size){needsRefresh=true;cleanup();}return;}if(highlighted.size&&state.targets.some(t=>validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000))schedule();},1000);}
-function resetRoute(){epoch++;waiting.clear();needsRefresh=false;state.targets=[];solutionCache.clear();cleanup();}
-function recordInteraction(e){if(e.isTrusted&&active()){if(Date.now()-interaction>60000&&state.targets.length)needsRefresh=true;interaction=Date.now();schedule();}}
-for(const type of ['pointerdown','touchstart','keydown','click','wheel'])document.addEventListener(type,recordInteraction,{capture:true,passive:true});
-function suspend(){resetRoute();interaction=0;}
-function changeRoute(){if(!onCrimes()||!scammingHash())resetRoute();schedule();}
-window.addEventListener('blur',suspend);window.addEventListener('hashchange',changeRoute);window.addEventListener('popstate',changeRoute);window.addEventListener('focus',schedule);window.addEventListener('resize',schedule);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')suspend();else schedule();});if(document.body)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
+function cleanup(){highlighted=syncHighlights(highlighted,new Map());clearArsonNotes();}
+function arsonJobInfo(job) {
+ const requirements = [...job.querySelectorAll('[role=img][class*="requestIcon___"][aria-label]')]
+  .map(icon => norm(icon.getAttribute('aria-label')))
+  .filter(label => label && !arsonMotives.has(label));
+ const actions = [...job.querySelectorAll('button, [role=button]')].filter(visible);
+ const names = new Set();
+ let igniteReady = false;
+ for (const button of actions) {
+  for (const label of actionLabel(button)) {
+   const name = label.match(/^(place|stoke|ignite)(?: (?:fuel|fire))?(?:\s*\d+(?:\s+nerve)?)?$/)?.[1];
+   if (name) names.add(name);
+   if (name === 'ignite' && usable(button)) igniteReady = true;
+  }
+ }
+ const stage = names.has('place') === names.has('stoke') ? null : names.has('place') ? 'place' : 'stoke';
+ const areaLabels = [...job.querySelectorAll('[aria-label],[title]')].filter(visible).flatMap(node => [node.getAttribute('aria-label'), node.getAttribute('title')]);
+ const areas = areaLabels.map(label => norm(label).match(/^(\d+)\s+(?:fire\s+)?areas?$/)?.[1]).find(Boolean);
+ return {requirements, stage, igniteReady, areas:areas ? Number(areas) : null};
+}
+function renderArson(board) {
+ const next = new Map();
+ const notes = new Map();
+ for (const selector of board.querySelectorAll('[class*="itemSelector___"]')) {
+  if (!visible(selector)) continue;
+  const job = selector.closest('.crime-option, [class*="crimeOptionWrapper___"]') || selector.closest('.crime-option-sections, [class*="sections___"]');
+  if (!job) continue;
+  const fuels = [...selector.querySelectorAll('[class*="itemCellWrap___"] button')].filter(usable).flatMap(button => {
+   const fuel = parseArsonFuel(button.getAttribute('aria-label'));
+   return fuel ? [{...fuel, button}] : [];
+  });
+  if (!fuels.length) continue;
+  const jobInfo = arsonJobInfo(job);
+  const advice = chooseArsonFuel(fuels, jobInfo);
+  if (!advice) continue;
+  style();
+  const {fuel, starterTotal} = advice;
+  const text = starterTotal === null ? `${jobInfo.stage === 'stoke' ? 'If stoking' : 'Fuel pick'} · ${fuel.name}` : starterTotal === 1
+   ? `Starter · ${fuel.name} ×1`
+   : `Starter estimate · ${fuel.name} ×${starterTotal} total${fuel.owned < starterTotal ? ` · ${fuel.owned} owned` : ''}`;
+  const note = arsonNotes.get(selector) || document.createElement('output');
+  if (note.className !== 'ach-fuel-note') note.className = 'ach-fuel-note';
+  if (note.textContent !== text) note.textContent = text;
+  if (note.previousElementSibling !== selector) selector.after(note);
+  notes.set(selector, note);
+  next.set(fuel.button, null);
+ }
+ for (const [selector,note] of arsonNotes) if (!notes.has(selector)) note.remove();
+ arsonNotes = notes;
+ highlighted = syncHighlights(highlighted, next);
+}
+function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.calibration,t.expire]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,'cash'));}return solutionCache.get(k);}
+function render() {
+ if (!active()) { cleanup(); return; }
+ if (arsonHash()) { renderArson(document.querySelector('.arson-root, [class*="arsonRoot___"]') || document); return; }
+ clearArsonNotes();
+ if (needsRefresh || !state.targets.length || (location.hash && !scammingHash())) { cleanup(); return; }
+ const board = root();
+ if (!board) { cleanup(); return; }
+ style();
+ const next = new Map();
+ for (const card of board.querySelectorAll('.crime-option')) {
+  if (!visible(card)) continue;
+  const target = targetForCard(card, state.targets);
+  if (!target?.bar) continue;
+  const keepWhileBusy = button => waiting.size > 0 && highlighted.get(button) === target;
+  const button = nativeAction(card, cachedAdvice(target), keepWhileBusy);
+  if (button) next.set(button, target);
+ }
+ highlighted = syncHighlights(highlighted, next);
+}
+let renderQueued = false;
+function schedule() {
+ if (renderQueued || !active()) return;
+ renderQueued = true;
+ // Both board insertion and fresh data can arrive independently before the next paint.
+ queueMicrotask(() => { renderQueued = false; render(); });
+}
+function invalidateRequests() {
+ epoch++;
+ waiting.clear();
+ releaseFocusWaiters();
+}
+function resetRoute() {
+ invalidateRequests();
+ needsRefresh = false;
+ state.targets = [];
+ solutionCache.clear();
+ cleanup();
+}
+function suspend() {
+ if (waiting.size) needsRefresh = true;
+ invalidateRequests();
+ interaction = 0;
+ cleanup();
+}
+function resume() {
+ windowFocused = true;
+ interaction = Date.now();
+ releaseFocusWaiters();
+ schedule();
+}
+function changeRoute() {
+ if (!onCrimes() || !scammingHash()) resetRoute();
+ else if (active()) interaction = Date.now();
+ schedule();
+}
+for (const type of ['pointerdown','touchstart','keydown','click','wheel']) {
+ document.addEventListener(type, event => { if (event.isTrusted && visibleCrimes()) resume(); }, {capture:true,passive:true});
+}
+window.addEventListener('blur', () => { windowFocused = false; suspend(); });
+window.addEventListener('focus', resume);
+window.addEventListener('resize', schedule);
+window.addEventListener('hashchange', changeRoute);
+window.addEventListener('popstate', changeRoute);
+document.addEventListener('visibilitychange', () => {
+ if (document.visibilityState !== 'visible') suspend();
+ else if (document.hasFocus()) resume();
+});
+
+const observer = new MutationObserver(schedule);
+observer.observe(document, {childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','aria-label','title','hidden','inert','open','data-ach-next']});
+setInterval(() => {
+ if (!highlighted.size) return;
+ if (!active()) cleanup();
+ else if ([...highlighted.values()].some(t => validNum(t?.expire) && t.expire > 0 && t.expire <= Date.now()/1000)) schedule();
+}, 1000);
+schedule();
 })();
