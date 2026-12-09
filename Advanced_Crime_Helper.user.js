@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.1
+// @version      1.2.2
 // @description  Highlight only the recommended native Scamming action. No panels or automatic actions.
-// @match        https://www.torn.com/loader.php?sid=crimes*
-// @match        https://www.torn.com/page.php?sid=crimes*
+// @match        https://www.torn.com/loader.php*
+// @match        https://www.torn.com/page.php*
 // @run-at       document-start
 // @grant        unsafeWindow
 // @license      MIT
@@ -141,47 +141,46 @@ function nativeAction(card,sol){
  if(sol.concern?.some(x=>x.viable)){const buttons=[...card.querySelectorAll('button, [role=button]')].filter(e=>usable(e)&&actionLabel(e).includes('resolve concern'));return buttons.length===1?buttons[0]:null;}
  return null;
 }
-function syncHighlights(previous,next){for(const e of previous)if(!next.has(e))e.classList.remove('ach-recommend');for(const e of next)if(!e.classList.contains('ach-recommend'))e.classList.add('ach-recommend');return next;}
-if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights};return;}
-const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
-const key='BFTD_ACH_settings_v1';let cfg={mode:'safe'};try{const saved=JSON.parse(localStorage.getItem(key));if(saved&&typeof saved==='object')cfg={...cfg,...saved};}catch{}
-// Keep saved strategy; no settings UI in highlight-only mode.
-if(!['safe','cash','decep','grift'].includes(cfg.mode))cfg.mode='safe';
-let state={targets:[]},seq=0,last=0,highlighted=new Set();
-let epoch=0,interaction=Date.now(),waiting=0,needsRefresh=false;const solutionCache=new Map();
-const active=()=>document.visibilityState==='visible'&&document.hasFocus()&&new URLSearchParams(location.search).get('sid')==='crimes';
-const interacting=()=>active()&&Date.now()-interaction<=15000;
-function route(){const h=location.hash.toLowerCase();if(h.includes('scamming')||/typeid=12(?:\D|$)/.test(h)||document.querySelector('.scamming-root'))return '12';return '';}
-function ingest(data,type,n){if(!interacting()||n<last||n!==seq||!data?.DB)return;last=n;waiting=0;needsRefresh=false;const cr=data.DB.crimesByType??{};
- if((String(type)==='12'||!type)&&route()==='12'){
- const previous=state.targets;state.targets=[];if(Array.isArray(cr.targets))state.targets=cr.targets.filter(x=>x&&typeof x==='object').slice(0,200).map(x=>({subID:x.subID??x.id,email:String(x.email??''),scamMethod:String(x.scamMethod??''),pip:x.pip,bar:Array.isArray(x.bar)&&x.bar.length===50?x.bar.slice():null,multiplierUsed:x.multiplierUsed,expire:x.expire,turns:x.turns,temptationAttempt:x.temptationAttempt,sensitivityAttempt:x.sensitivityAttempt,hesitationAttempt:x.hesitationAttempt,concernAttempt:x.concernAttempt})).map(t=>{const matches=previous.filter(old=>sameTarget(old,t));return observeTarget(matches.length===1?matches[0]:null,t);});
- }else state.targets=[];
- schedule();}
-const original=w.fetch;if(typeof original==='function'){w.fetch=function(...args){
- const candidate=requestInfo(args[0],args[1],location.origin),info=interacting()?candidate:null,n=info?++seq:0,requestHash=location.hash,requestEpoch=epoch;
- if(candidate&&!info){needsRefresh=true;cleanup();}
- if(info){waiting=n;cleanup();schedule();}const result=Reflect.apply(original,this,args);
- const stillCurrent=()=>interacting()&&location.hash===requestHash&&epoch===requestEpoch&&n===seq;
- if(info)Promise.resolve(result).then(res=>{if(stillCurrent()&&res.ok){try{res.clone().json().then(data=>{if(stillCurrent())ingest(data,info.type,n);}).catch(()=>{});}catch{}}},()=>{});return result;};}
-function style(){if(document.getElementById('ach-css'))return;const s=document.createElement('style');s.id='ach-css';s.textContent=`.ach-recommend{outline:3px solid #32d583!important;outline-offset:-3px!important;box-shadow:inset 0 0 0 2px #14532d,0 0 6px #32d583!important;}`;(document.head||document.documentElement).append(s);}
-function cleanup(){highlighted=syncHighlights(highlighted,new Set());}
-function targetForCard(card,items){const email=norm(card.querySelector('[class*=email___]')?.textContent);if(email){const matches=items.filter(t=>norm(t.email)===email);return matches.length===1?matches[0]:null;}return matchCard(card,items,['email']);}
-function cachedAdvice(t){if(waiting||needsRefresh)return {label:'Waiting for updated board',index:-1,choices:[]};if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([cfg.mode,t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.observedMask,t.manualMask,t.calibration,t.visibleAffluent,t.manualAffluent,t.expire,validNum(t.expire)?Math.min(5,Math.floor((t.expire-Date.now()/1000)/7200)):null]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,cfg.mode));}return solutionCache.get(k);}
+function syncHighlights(previous,next){for(const e of previous)if(!next.has(e)){e.classList.remove('ach-recommend');e.removeAttribute?.('data-ach-next');}for(const e of next){if(!e.classList.contains('ach-recommend'))e.classList.add('ach-recommend');if(e.getAttribute('data-ach-next')!=='1')e.setAttribute?.('data-ach-next','1');}return next;}
+function parseTargets(data,previous=[]){const raw=data?.DB?.crimesByType?.targets;if(!Array.isArray(raw))return null;return raw.filter(x=>x&&typeof x==='object'&&typeof x.email==='string'&&x.email.includes('@')).slice(0,200).map(x=>{const t={subID:x.subID??x.id,email:x.email,scamMethod:String(x.scamMethod??''),pip:x.pip??(x.new&&goodBoard(x.bar)?0:undefined),bar:goodBoard(x.bar)?x.bar.map(norm):null,multiplierUsed:x.multiplierUsed??0,expire:x.expire,turns:x.turns??0,temptationAttempt:x.temptationAttempt,sensitivityAttempt:x.sensitivityAttempt,hesitationAttempt:x.hesitationAttempt,concernAttempt:x.concernAttempt};const matches=x.new?[]:previous.filter(old=>sameTarget(old,t));return observeTarget(matches.length===1?matches[0]:null,t);});}
+function targetForCard(card,items){const exact=new Set([...card.querySelectorAll('[class*=email___], span, div, p')].filter(e=>!e.children.length).map(e=>norm(e.textContent)));const emails=new Set((String(card.innerText??card.textContent??'').toLowerCase().match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/g)||[]));const matches=items.filter(t=>t.email&&(exact.has(norm(t.email))||emails.has(norm(t.email))));return matches.length===1?matches[0]:null;}
+function scammingPayload(data,type){return String(type)==='12'||(!type&&Array.isArray(data?.DB?.crimesByType?.targets)&&data.DB.crimesByType.targets.some(t=>t&&tiers[methodKey(t.scamMethod)]));}
 
-function matchCard(card,items,keys){const txt=norm(card.innerText);const matches=items.filter(t=>keys.some(k=>{const v=norm(t[k]);return v.length>=3&&txt.includes(v);}));return matches.length===1?matches[0]:null;}
-function render(){if(!interacting()||route()!=='12'||waiting||needsRefresh){cleanup();return;}style();const next=new Set();
- for(const t of state.targets)t.visibleAffluent=false;
- for(const card of document.querySelectorAll('.crime-option')){if(!visible(card))continue;const t=targetForCard(card,state.targets);if(!t)continue;
+if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload};return;}
+const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
+const key='BFTD_ACH_settings_v1';let cfg={mode:'safe'};try{const saved=JSON.parse(localStorage.getItem(key));if(saved&&typeof saved==='object')cfg={...cfg,...saved};}catch{}
+if(!['safe','cash','decep','grift'].includes(cfg.mode))cfg.mode='safe';
+let state={targets:[]},seq=0,last=0,highlighted=new Set(),epoch=0,interaction=Date.now(),waiting=0,needsRefresh=false;const solutionCache=new Map();
+const onCrimes=()=>new URLSearchParams(location.search).get('sid')==='crimes';
+const active=()=>document.visibilityState==='visible'&&document.hasFocus()&&onCrimes();
+// Recent interaction only; no background response processing or requests.
+const interacting=()=>active()&&Date.now()-interaction<=60000;
+const root=()=>document.querySelector('.scamming-root, [class*=scammingRoot___]');
+function route(){const h=location.hash.toLowerCase();return h.includes('scamming')||/typeid=12(?:\D|$)/.test(h)||root()?'12':'';}
+function ingest(data,type,n){if(!interacting()||n<last||n!==seq)return;waiting=0;if(!scammingPayload(data,type)){needsRefresh=true;cleanup();return;}const targets=parseTargets(data,state.targets);if(targets===null){needsRefresh=true;cleanup();return;}last=n;needsRefresh=false;state.targets=targets;schedule();}
+const original=w.fetch;if(typeof original==='function'){w.fetch=function(...args){
+ const info=requestInfo(args[0],args[1],location.origin);const relevant=info&&(!info.type||String(info.type)==='12');const eligible=relevant&&interacting();const n=eligible?++seq:0,requestEpoch=epoch;let bodyCopy=null;
+ if(eligible&&!info.type&&args[1]?.body==null&&typeof args[0]?.clone==='function'){try{bodyCopy=args[0].clone();}catch{}}
+ if(relevant&&!eligible&&onCrimes()){needsRefresh=true;cleanup();}
+ if(eligible){waiting=n;cleanup();}
+ const result=Reflect.apply(original,this,args);
+ const stillCurrent=()=>interacting()&&epoch===requestEpoch&&n===seq;
+ if(eligible)Promise.resolve(result).then(async res=>{if(!stillCurrent())return;try{if(!res.ok)throw Error('response failed');let type=info.type;if(!type&&bodyCopy){try{type=new URLSearchParams(await bodyCopy.text()).get('typeID');}catch{}}if(!stillCurrent())return;const data=await res.clone().json();if(stillCurrent())ingest(data,type,n);}catch{if(stillCurrent()){waiting=0;needsRefresh=true;cleanup();}}},()=>{if(stillCurrent()){waiting=0;needsRefresh=true;cleanup();}});return result;};}
+function style(){if(document.getElementById('ach-css'))return;const s=document.createElement('style');s.id='ach-css';s.textContent=`.response-type-button[data-ach-next="1"],.response-type-button.ach-recommend{border-radius:50%!important;outline:3px solid #28ed53!important;outline-offset:-4px!important;box-shadow:inset 0 0 0 4px #28ed53,0 0 5px rgba(40,237,83,.65)!important;}.ach-recommend:not(.response-type-button){outline:3px solid #28ed53!important;outline-offset:-3px!important;}`;(document.head||document.documentElement).append(s);}
+function cleanup(){highlighted=syncHighlights(highlighted,new Set());}
+function cachedAdvice(t){if(waiting||needsRefresh)return {label:'Waiting for updated board',index:-1,choices:[]};if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([cfg.mode,t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.observedMask,t.manualMask,t.calibration,t.visibleAffluent,t.manualAffluent,t.expire,validNum(t.expire)?Math.min(5,Math.floor((t.expire-Date.now()/1000)/7200)):null]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,cfg.mode));}return solutionCache.get(k);}
+function render(){if(!interacting()||route()!=='12'||waiting||needsRefresh){cleanup();return;}const r=root();if(!r){cleanup();return;}style();const next=new Set();
+ for(const card of r.querySelectorAll('.crime-option')){if(!visible(card))continue;const t=targetForCard(card,state.targets);if(!t||!t.bar)continue;
  t.visibleAffluent=[...card.querySelectorAll('span,div')].some(e=>e.children.length===0&&visible(e)&&norm(e.textContent)==='affluent');
  const target=nativeAction(card,cachedAdvice(t));if(target)next.add(target);
  }highlighted=syncHighlights(highlighted,next);
 }
-let pending=false;function schedule(){if(pending||!interacting())return;pending=true;setTimeout(()=>{pending=false;if(interacting())render();else cleanup();},120);}
-function start(){schedule();const obs=new MutationObserver(()=>{if(interacting())schedule();});obs.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['disabled','aria-disabled','aria-hidden','hidden','inert']});setInterval(()=>{if(!interacting())cleanup();else if(highlighted.size&&state.targets.some(t=>validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000))schedule();},1000);}
+let pending=false;function schedule(){if(pending||!interacting())return;pending=true;setTimeout(()=>{pending=false;if(interacting())render();else cleanup();},80);}
+function start(){schedule();const obs=new MutationObserver(()=>{if(interacting())schedule();});obs.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','hidden','inert','data-ach-next']});setInterval(()=>{if(!interacting()){if(highlighted.size){needsRefresh=true;cleanup();}return;}if(highlighted.size&&state.targets.some(t=>validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000))schedule();},1000);}
 function resetRoute(){epoch++;waiting=0;needsRefresh=false;state.targets=[];last=seq+1;solutionCache.clear();cleanup();}
-function recordInteraction(e){if(e.isTrusted&&active()){interaction=Date.now();if(needsRefresh)resetRoute();schedule();}}
+function recordInteraction(e){if(e.isTrusted&&active()){if(Date.now()-interaction>60000&&state.targets.length)needsRefresh=true;interaction=Date.now();schedule();}}
 for(const type of ['pointerdown','touchstart','keydown','click','wheel'])document.addEventListener(type,recordInteraction,{capture:true,passive:true});
 function suspend(){resetRoute();interaction=0;}
 function resume(){if(active())interaction=0;cleanup();}
-window.addEventListener('blur',suspend);window.addEventListener('hashchange',()=>{resetRoute();schedule();});window.addEventListener('focus',resume);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')suspend();else resume();});if(document.body)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
+window.addEventListener('blur',suspend);window.addEventListener('hashchange',()=>{const oldHash=location.hash; if(!oldHash.toLowerCase().includes('scamming')&&!/typeid=12(?:\D|$)/.test(oldHash)){resetRoute();}schedule();});window.addEventListener('focus',resume);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')suspend();else resume();});if(document.body)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
 })();
