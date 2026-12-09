@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.11
+// @version      1.2.12
 // @description  Highlight Torn's native Scamming actions and recommended Arson fuel.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
@@ -295,12 +295,12 @@ function parseArsonMaterial(label){
  return kind?{key,kind,owned,flag:m[3]}:null;
 }
 function nativeMaterial(button,wrap=button){
- const labels=[button.getAttribute('data-item-name'),wrap.getAttribute('data-item-name'),button.getAttribute('aria-label'),button.getAttribute('title'),wrap.getAttribute('aria-label'),wrap.getAttribute('title'),...Array.from(button.querySelectorAll('img[alt], [aria-label], [title]')).flatMap(x=>[x.getAttribute('alt'),x.getAttribute('aria-label'),x.getAttribute('title')])].filter(Boolean);
+ const labels=[button.getAttribute('data-item-name'),wrap.getAttribute('data-item-name'),button.getAttribute('aria-label'),button.getAttribute('title'),wrap.getAttribute('aria-label'),wrap.getAttribute('title'),...Array.from(wrap.querySelectorAll('img[alt], [aria-label], [title]')).flatMap(x=>[x.getAttribute('alt'),x.getAttribute('aria-label'),x.getAttribute('title')])].filter(Boolean);
  for(const label of labels){const parsed=parseArsonMaterial(label);if(parsed)return parsed;}
  const keys=[...Object.keys(arsonFuels),...Object.keys(materialAliases),...igniters,...dampeners].sort((a,b)=>b.length-a.length);
  for(const label of labels){const value=norm(label);const key=keys.find(k=>value===k||value.startsWith(k+' ')||value.startsWith(k+':'));if(!key)continue;
   const canonical=materialAliases[key]||key,kind=arsonFuels[canonical]?.[1]||(igniters.includes(canonical)?'igniter':dampeners.includes(canonical)?'damper':null);if(!kind)continue;
-  const unavailable=/\blocked\b/.test(value);const tail=value.slice(key.length);const number=tail.match(/^[:\s]*(\d[\d,]*)\s*(?:owned|available|left)?(?:\s+(?:recommended|requested))?$/)?.[1]||norm(button.textContent).match(/^(\d[\d,]*)$/)?.[1];
+  const unavailable=/\blocked\b/.test(value);const tail=value.slice(key.length);const number=tail.match(/^[:\s]*(\d[\d,]*)\s*(?:owned|available|left)\b/)?.[1]||tail.match(/^[:\s]*(\d[\d,]*)\s*$/)?.[1]||norm(button.textContent).match(/^(\d[\d,]*)$/)?.[1];
   const owned=number?Number(number.replace(/,/g,'')):0;if(!Number.isSafeInteger(owned))continue;
   return {key:canonical,kind,owned,flag:value.includes('requested')?'requested':value.includes('recommended')?'recommended':undefined,locked:unavailable};
  }
@@ -358,7 +358,7 @@ if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale
 const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 // Single instance guard. Do not pretend to install if an old copy is already active.
 const oldInstance=Object.keys(w).some(k=>/^__BFTD_ACH_\d+__$/.test(k)&&w[k]===true);
-if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.11] Another ACH instance is active; disable old copies and reload.');return;}
+if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.12] Another ACH instance is active; disable old copies and reload.');return;}
 w.__BFTD_ACH_1211__=true;
 const counters={requests:0,responses:0,scamResponses:0,arsonResponses:0,skipped:0,errors:0,renders:0,matchedRows:0,inventorySlots:0};
 let runtimeError=null;
@@ -554,7 +554,10 @@ function arsonJobForSelector(selector,board){
  const rows=candidates.filter(x=>!candidates.some(y=>y!==x&&x.contains(y)));
  const expanded=rows.filter(x=>[...x.querySelectorAll('[aria-expanded=true]')].some(visible));if(expanded.length===1)return expanded[0];
  // Never attach a shared popup to an arbitrary job if more than one is active.
- return rows.length===1?rows[0]:null;
+ if(rows.length===1)return rows[0];
+ const menu=selector.getBoundingClientRect();
+ const near=rows.map(row=>{const r=row.getBoundingClientRect();return {row,d:Math.min(Math.abs(r.top-menu.bottom),Math.abs(r.bottom-menu.top)),overlap:Math.min(r.right,menu.right)-Math.max(r.left,menu.left)};}).filter(x=>x.overlap>20&&x.d<=24).sort((a,b)=>a.d-b.d);
+ return near.length&&(!near[1]||near[1].d-near[0].d>8)?near[0].row:null;
 }
 const arsonColumns={igniters:['lighter','molotov cocktail','flamethrower'],liquids:['gasoline','diesel','kerosene'],solids:['potassium nitrate','magnesium shavings','thermite'],gases:['oxygen tank','methane tank','hydrogen tank'],dampeners:['blanket','sand','fire extinguisher']};
 const headingNames=Object.keys(arsonColumns);
@@ -612,35 +615,54 @@ function flatColumnSlots(menu,heading){
  return best?best.cells.map(w=>({button:w.matches('button,[role=button]')?w:w.querySelector('button,[role=button]')||w,wrap:w})):[];
 }
 function visibleStock(button,wrap=button){
- const nodes=[button,wrap,...Array.from(wrap.querySelectorAll('span,div,b,strong,small,[data-quantity],[data-count],[class*=quantity],[class*=amount],[class*=count],[class*=owned]'))];
- const values=new Set();
- for(const e of nodes){if(!visible(e))continue;for(const raw of [e.getAttribute('data-quantity'),e.getAttribute('data-count'),e.textContent]){const m=norm(raw).match(/^(\d[\d,]*)(?:\s+owned)?$/);if(m){const n=Number(m[1].replace(/,/g,''));if(Number.isSafeInteger(n)&&n>=0)values.add(n);}}}
- return values.size===1?[...values][0]:null;
+ const nodes=[button,wrap,...Array.from(wrap.querySelectorAll('*'))];
+ const values=new Set(), explicit=new Set();
+ for(const e of nodes){if(!visible(e))continue;
+  for(const raw of [e.getAttribute('aria-label'),e.getAttribute('title')]){const m=norm(raw).match(/\b(\d[\d,]*)\s+owned\b/);if(m){const n=Number(m[1].replace(/,/g,''));if(Number.isSafeInteger(n))explicit.add(n);}}
+  for(const raw of [e.getAttribute('data-quantity'),e.getAttribute('data-count'),...(e.childElementCount===0?[e.textContent]:Array.from(e.childNodes).filter(n=>n.nodeType===3).map(n=>n.textContent))]){const m=norm(raw).match(/^(\d[\d,]*)(?:\s+owned)?$/);if(m){const n=Number(m[1].replace(/,/g,''));if(Number.isSafeInteger(n)&&n>=0)values.add(n);}}
+ }
+ if(explicit.size===1)return [...explicit][0];
+ if(values.size===1)return [...values][0];
+ // Separate zero-valued decorative badges from the single positive stock counter.
+ const positive=[...values].filter(n=>n>0);return positive.length===1?positive[0]:null;
 }
 function arsonInventory(selector){
- const materials=[];const seen=new Set(),locked=[];
- const add=(button,wrap,m)=>{if(seen.has(button)||!visible(button))return;seen.add(button);m=m||nativeMaterial(button,wrap);if(m&&!m.owned&&!m.locked&&!/\b0\s+owned\b/i.test(button.getAttribute('aria-label')||'')){const n=visibleStock(button,wrap);if(n!==null)m.owned=n;}if(m)materials.push({...m,button,wrap,disabled:!!button.disabled||button.matches('[disabled],[aria-disabled=true]')||m.locked});};
+ const materials=[],locked=[],seen=new Set();
+ const explicitLock=(button,wrap)=>[button,wrap,...wrap.querySelectorAll('[aria-label],[title],[data-icon]')].some(e=>[e.getAttribute('aria-label'),e.getAttribute('title'),e.getAttribute('data-icon')].some(x=>/^(?:item locked|locked|lock|unavailable item)$/i.test(norm(x))))||/🔒/.test(wrap.textContent);
+ const add=(button,wrap,fallback)=>{
+  const nativeButton=button;
+  if(!visible(button)&&visible(wrap))button=wrap;
+  if(seen.has(button)||!visible(button))return;seen.add(button);seen.add(nativeButton);
+  const known=nativeMaterial(nativeButton,wrap),stock=visibleStock(button,wrap);
+  let m=known||fallback;
+  if(!m)return;
+  const isLocked=explicitLock(button,wrap)||known?.locked===true;
+  // A positive native inventory count is stronger evidence than a generic disabled/lock class.
+  const count=known?.owned>0?known.owned:stock;
+  if(isLocked&&!(count>0)){if(arsonFuels[m.key])locked.push({button,wrap,kind:m.kind,key:m.key});return;}
+  if(count!==null&&count!==undefined)m={...m,owned:count,locked:false};
+  else if((m.kind==='igniter'||m.kind==='damper')&&usable(button)&&!isLocked)m={...m,owned:1,locked:false};
+  else if(!known){if(arsonFuels[m.key])locked.push({button,wrap,kind:m.kind,key:m.key});return;}
+  materials.push({...m,button,wrap,disabled:!!button.disabled||button.matches('[disabled],[aria-disabled=true]')||!!m.locked});
+ };
  for(const heading of inventoryHeadings(selector)){
   const name=headingKey(heading),keys=arsonColumns[name];let group=heading.parentElement,slots=[];
   for(let d=0;group&&group!==selector&&d<5;d++,group=group.parentElement){if(inventoryHeadings(group).length!==1)break;slots=columnSlots(group,heading);if(slots.length===3)break;}
   if(slots.length!==3)slots=flatColumnSlots(selector,heading);
   if(slots.length!==3)continue;
+  // Always order by actual vertical position; DOM order can be different in a portalled grid.
+  slots.sort((a,b)=>a.wrap.getBoundingClientRect().top-b.wrap.getBoundingClientRect().top);
   for(const [{button,wrap},index] of slots.map((v,i)=>[v,i])){
-   const known=nativeMaterial(button,wrap);if(known){const stock=visibleStock(button,wrap);if(!known.owned&&!known.locked&&stock!==null&&!/\b0\s+owned\b/i.test(button.getAttribute('aria-label')||''))known.owned=stock;if(known.owned===0&&!known.locked&&usable(button)&&['lighter','windproof lighter','blanket'].includes(known.key)&&actionLabel(button).some(x=>x===known.key))known.owned=1;add(button,wrap,known);continue;}
    const key=keys[index],kind=arsonFuels[key]?.[1]||(name==='igniters'?'igniter':'damper');
-   const count=visibleStock(button,wrap);
-   const lockClass=e=>/(?:^|[\s_-])(?:lock|locked|lockIcon)(?:[\s_-]|$)/i.test(String(e.getAttribute('class')||''));
-   const isLocked=/\b(?:item locked|locked)\b|🔒/i.test(actionLabel(button).join(' '))||lockClass(button)||lockClass(wrap)||[...wrap.querySelectorAll('[class],[aria-label],[data-icon]')].some(e=>lockClass(e)||/\blocked\b/i.test(e.getAttribute('aria-label')||'')||/^lock(?:ed)?$/i.test(e.getAttribute('data-icon')||''));
-   // Positional identity only for a verified 3-slot category; unknown stock is never counted as owned.
-   if(count!==null&&!isLocked){add(button,wrap,{key,kind,owned:count,locked:false,inferred:true});}
-   else if(kind==='igniter'||kind==='damper'){
-    // Non-consumable first slot has no count. Require an available visible control, not a disabled/locked cell.
-    if(index===0&&!isLocked&&usable(button))add(button,wrap,{key,kind,owned:1,locked:false,inferred:true});
-   }else{seen.add(button);locked.push({button,kind,key});}
+   add(button,wrap,{key,kind,owned:0,locked:false,inferred:true});
   }
  }
- // Support native menus which omit headings, without assuming positional identity.
- for(const wrap of selector.querySelectorAll('[class*="itemCellWrap"], [class*="itemCell___"]')){const button=wrap.matches('button,[role=button]')?wrap:wrap.querySelector('button,[role=button]')||wrap;if(!seen.has(button))add(button,wrap);}
+ // Native item wrappers have priority over guessing from bare buttons. Re-evaluate a cell
+ // if the first pass only saw a nested lock/label or an incorrect wrapper.
+ for(const wrap of selector.querySelectorAll('[class*="itemCellWrap"], [class*="itemCell___"], [class*="itemCell_"]')){
+  const button=wrap.matches('button,[role=button]')?wrap:wrap.querySelector('button,[role=button]')||wrap;
+  if(!seen.has(button))add(button,wrap);
+ }
  for(const button of selector.querySelectorAll('button,[role=button]'))if(!seen.has(button))add(button,button.parentElement||button);
  return {materials,locked};
 }
@@ -656,8 +678,8 @@ function renderArson(board){
   // An open selector can still show native requested/recommended flags; do not claim a job match or red transition if ambiguous.
   const advisory=info?.stage?info:{stage:'place',requirements:[]};
   const advice=rankArson(materials,advisory);
-  for(const m of materials){const color=advice.marks.get(m.key);if(color){next.set(m.button,color);const wrap=m.button.closest('[class*=itemCellWrap]')||m.wrap;if(wrap&&selector.contains(wrap)&&visible(wrap)&&wrap!==m.button&&wrap.getBoundingClientRect().width>m.button.getBoundingClientRect().width+8)next.set(wrap,color);}}
-  if(!advice.ready&&!advice.damp){const green=materials.find(m=>advice.marks.get(m.key)==='green'&&arsonFuels[m.key]);for(const x of locked)next.set(x.button,green&&x.kind===green.kind?'yellow':'orange');}
+  for(const m of materials){const color=advice.marks.get(m.key);if(color){next.set(m.button,color);const wrap=m.button.closest('[class*=itemCellWrap]')||m.wrap;if(wrap&&selector.contains(wrap)&&visible(wrap)&&wrap!==m.button&&wrap.getBoundingClientRect().width>=m.button.getBoundingClientRect().width-2&&wrap.getBoundingClientRect().height<=m.button.getBoundingClientRect().height+24)next.set(wrap,color);}}
+  if(!advice.ready&&!advice.damp){const green=materials.find(m=>advice.marks.get(m.key)==='green'&&arsonFuels[m.key]);if(green)for(const x of locked)next.set(x.button,x.kind===green.kind?'yellow':'orange');}
   if(job&&advice.ready)for(const b of job.querySelectorAll('button,[role=button]')){if(!visible(b)||selector.contains(b))continue;const label=norm(b.getAttribute('aria-label')||b.getAttribute('title'));const raw=label.match(/^(?:selected (?:fuel|material):? |change (?:fuel|material):? )(.+)$/)?.[1];const key=materialAliases[raw]||raw;if(advice.marks.get(key)==='red')next.set(b,'red');}
  }
  if(next.size)style();arsonMarks=syncArson(arsonMarks,next);
@@ -749,9 +771,9 @@ setInterval(() => {
 }, 1000);
 // Retry visible native DOM markers on either crime; no network polling.
 setInterval(()=>{if(active()&&(arsonHash()||scammingHash()||!location.hash))schedule();},750);
-w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.11',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&Object.hasOwn(tiers,methodKey(t.scamMethod))).length};};
+w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.12',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&Object.hasOwn(tiers,methodKey(t.scamMethod))).length};};
 // A trusted hotkey captures structural counts while the game, not DevTools, has focus.
 document.addEventListener('keydown',e=>{if(e.isTrusted&&e.altKey&&e.shiftKey&&e.code==='KeyD'&&active()){try{const report=w.ACH_DIAGNOSTICS();console.info('[ACH diagnostic] '+JSON.stringify(report));}catch{console.info('[ACH diagnostic] Failed to inspect active layout');}}},true);
-console.info('[ACH 1.2.11] Loaded. Alt+Shift+D in the game logs structural counts.');
+console.info('[ACH 1.2.12] Loaded. Alt+Shift+D in the game logs structural counts.');
 schedule();
 })();
