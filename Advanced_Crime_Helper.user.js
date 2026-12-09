@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.15
+// @version      1.2.17
 // @description  Highlight Torn's native Scamming actions and recommended Arson materials.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
@@ -321,6 +321,26 @@ function nativeMaterial(button,wrap=button){
  return null;
 }
 function arsonActionName(label){return norm(label).match(/^(place|stoke|ignite|dampen)(?:\s+(?:fuel|fire))?\s*(?:[·:|–-]?\s*\d+(?:\s*nerve)?)?$/)?.[1]||null;}
+// After ignition, red means hold/no recommended material action, not guaranteed success.
+function arsonFireDecision(job,conditions){
+ const range=conditions.map(x=>x.match(/(?:damage range|between)[^\d]*(\d+(?:\.\d+)?)\s*%?\s*(?:-|–|—|and|to)\s*(\d+(?:\.\d+)?)\s*%/)).filter(Boolean);
+ const floors=conditions.map(x=>x.match(/(?:minimum(?: damage)?|more than|at least|over)[^\d]*(\d+(?:\.\d+)?)\s*%/)).filter(Boolean).map(m=>Number(m[1]));
+ const caps=conditions.map(x=>x.match(/(?:maximum(?: damage)?|less than|under|at most)[^\d]*(\d+(?:\.\d+)?)\s*%/)).filter(Boolean).map(m=>Number(m[1]));
+ for(const m of range){floors.push(Number(m[1]));caps.push(Number(m[2]));}
+ if(Number.isFinite(job.damageCap))caps.push(job.damageCap);
+ if(conditions.some(x=>/total destruction/.test(x)))floors.push(100);
+ const cap=caps.length?Math.min(...caps):null;
+ const unresolved=conditions.some(x=>/damage range|minimum damage|maximum damage|less than|more than/.test(x))&&!range.length&&!floors.length&&!caps.length;
+ const goal=floors.length?Math.max(...floors):cap===null&&!unresolved?100:null;
+ const forecast=job.projectedDamage, current=job.currentDamage;
+ if(job.fireActive===false||!Number.isFinite(forecast)||unresolved||cap!==null&&goal!==null&&goal>cap)return 'hold';
+ // A forecast above the cap may justify dampening, provided the damage has not already exceeded it.
+ if(cap!==null&&forecast>cap&&(!Number.isFinite(current)||current<cap))return 'damper';
+ // Only a complete forecast supports concluding that more material is needed.
+ // For upper-bound-only jobs do not assume that another placement will fit the cap.
+ if(job.fireActive===true&&job.forecastComplete===true&&goal!==null&&forecast<goal&&!(cap!==null&&forecast>=cap))return 'fuel';
+ return 'hold';
+}
 function rankArson(items,job={}){
  const fuels=items.filter(x=>arsonFuels[x.key]);
  const available=items.filter(x=>x.owned>0&&!x.locked);
@@ -344,7 +364,7 @@ function rankArson(items,job={}){
   const priority=x=>(x.flag==='requested'?200:x.flag==='recommended'?100:0)+order.length-order.indexOf(x.key);
   const ranked=available.filter(x=>x.kind===kind&&order.includes(x.key)).sort((a,b)=>priority(b)-priority(a));
   const keys=[...new Set(ranked.map(x=>x.key))];
-  for(const x of pool){const i=keys.indexOf(x.key);marks.set(x.key,i===0?'green':i===1?'yellow':'orange');}
+  for(const x of pool){const i=keys.indexOf(x.key);marks.set(x.key,i===0?'green':i===1?'yellow':'red');}
   return keys.length>0;
  };
  if(job.previewSupport){rankSupport('igniter',igniters);rankSupport('damper',dampeners);}
@@ -358,13 +378,19 @@ function rankArson(items,job={}){
  // The selected fuel can leave the native action labelled PLACE even after enough
  // starters are confirmed. Ignite availability alone does not prove sufficient fuel.
  const ready=job.stage==='place'&&count>0&&(job.fuelReady===true||(starter!==null&&count>=starter));
- const damp=job.stage==='stoke'&&Number.isFinite(job.damageCap)&&Number.isFinite(job.projectedDamage)&&job.projectedDamage>=job.damageCap&&job.fireActive!==false;
+ if(job.stage==='stoke'){
+  const decision=low&&high?'hold':arsonFireDecision(job,conditions);
+  // Every material, including unavailable choices, starts red after ignition.
+  for(const x of items)marks.set(x.key,'red');
+  if(decision==='damper'){
+   if(rankSupport('damper',dampeners))for(const x of items)if(x.kind==='damper'&&marks.get(x.key)!=='green')marks.set(x.key,'red');
+  }else if(decision==='fuel'&&best)marks.set(best.key,'green');
+  return {marks,starter,count,ready:false,postIgnition:true,decision,damp:decision==='damper',supportKind:decision==='damper'?'damper':undefined};
+ }
  if(!job.stage||low&&high)return {marks,starter,count,ready:false};
- if(damp){rankSupport('damper',dampeners);return {marks,starter,count,ready:false,damp:true,supportKind:'damper'};}
  if(ready){for(const [k] of confirmed)marks.set(k,'red');rankSupport('igniter',igniters);return {marks,starter,count,ready,supportKind:'igniter'};}
- if(job.stage==='stoke'&&capped)return {marks,starter,count,ready:false};
  if(!job.previewSupport&&job.stage==='place'&&job.igniteReady&&(count===0||starter===null)&&rankSupport('igniter',igniters))return {marks,starter,count,ready:false,supportKind:'igniter'};
- for(const f of fuels){if(f.key===best?.key)marks.set(f.key,'green');else marks.set(f.key,eligible(f)&&score(f)>=39?'yellow':'orange');}
+ for(const f of fuels){if(f.key===best?.key)marks.set(f.key,'green');else marks.set(f.key,eligible(f)&&score(f)>=39?'yellow':'red');}
  return {marks,starter,count,ready:false};
 }
 function parseArsonTargets(data){const raw=data?.DB?.crimesByType?.targets;if(!Array.isArray(raw))return null;return raw.filter(t=>typeof t?.title==='string'&&typeof t?.story==='string').slice(0,200);}
@@ -376,14 +402,15 @@ function arsonConfirmed(target){
  if(raw&&typeof raw==='object'&&!Array.isArray(raw))for(const [name,n] of Object.entries(raw)){const k=materialIds[name]||materialAliases[norm(name)]||norm(name),count=typeof n==='string'&&/^\d+$/.test(n)?Number(n):n;if(arsonFuels[k]&&Number.isSafeInteger(count)&&count>=0)placements[k]=count;}
  if(Array.isArray(raw))for(const entry of raw){const name=norm(entry?.name??entry?.material),k=materialIds[entry?.itemID??entry?.itemId??name]||materialAliases[name]||name,rawCount=entry?.count??entry?.quantity,n=typeof rawCount==='string'&&/^\d+$/.test(rawCount)?Number(rawCount):rawCount;if(arsonFuels[k]&&Number.isSafeInteger(n)&&n>=0)placements[k]=n;}
  const samples=Array.isArray(target?.flamesPrefetch)?target.flamesPrefetch.filter(x=>validNum(x?.time)&&validNum(x?.damage)&&x.damage>=0&&x.damage<=100):[];
- return {placements,requiredFuelCount:Number.isSafeInteger(target?.requiredFuelCount)&&target.requiredFuelCount>0?target.requiredFuelCount:null,fuelReady:target?.fuelReady===true,projectedDamage:samples.length?Math.max(...samples.map(x=>x.damage)):null,fireActive:samples.length?!samples[0].stopped:undefined};
+ samples.sort((a,b)=>a.time-b.time);
+ return {placements,requiredFuelCount:Number.isSafeInteger(target?.requiredFuelCount)&&target.requiredFuelCount>0?target.requiredFuelCount:null,fuelReady:target?.fuelReady===true,projectedDamage:samples.length?Math.max(...samples.map(x=>x.damage)):null,fireActive:samples.length&&typeof samples[0].stopped==='boolean'?!samples[0].stopped:undefined,currentDamage:samples.length?samples[0].damage:null,forecastComplete:samples.length>1&&samples[samples.length-1].stopped===true};
 }
 function syncArson(previous,next){for(const e of previous.keys())if(!next.has(e))e.removeAttribute('data-ach-arson');for(const [e,c] of next)if(e.getAttribute('data-ach-arson')!==c)e.setAttribute('data-ach-arson',c);return next;}
 if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload,preservePartialTargets,mergeScamUpdate,parseArsonFuel,chooseArsonFuel,parseArsonMaterial,rankArson,parseArsonTargets,arsonTargetForJob,arsonConfirmed,syncArson,nativeMaterial,arsonActionName,arsonAttempt,recordArsonPlacement,mergeArsonResponse};return;}
 const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 // Single instance guard. Do not pretend to install if an old copy is already active.
 const oldInstance=Object.keys(w).some(k=>/^__BFTD_ACH_\d+__$/.test(k)&&w[k]===true);
-if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.15] Another ACH instance is active; disable old copies and reload.');return;}
+if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.17] Another ACH instance is active; disable old copies and reload.');return;}
 w.__BFTD_ACH_1211__=true;
 const counters={requests:0,responses:0,scamResponses:0,arsonResponses:0,skipped:0,errors:0,renders:0,matchedRows:0,inventorySlots:0};
 let runtimeError=null;
@@ -531,7 +558,6 @@ function style() {
   [data-ach-arson][data-ach-arson] {outline: 4px solid var(--ach-arson-color) !important;outline-offset:-4px !important;box-shadow: inset 0 0 0 3px var(--ach-arson-color), 0 0 5px var(--ach-arson-color) !important;}
   [data-ach-arson="green"] {--ach-arson-color:#25e65b;}
   [data-ach-arson="yellow"] {--ach-arson-color:#ffe22e;}
-  [data-ach-arson="orange"] {--ach-arson-color:#ff8a32;}
   [data-ach-arson="red"] {--ach-arson-color:#ff4141;}
   @media (forced-colors: active) {
    [data-ach-next="1"], .ach-recommend {
@@ -557,11 +583,15 @@ function arsonJobInfo(job) {
    if (name === 'ignite' && usable(button)) igniteReady = true;
   }
  }
- const stage = names.has('place')&&names.has('stoke')?null:names.has('stoke')||names.has('dampen')?'stoke':names.has('place')||names.has('ignite')?'place':null;
+ let stage = names.has('place')&&names.has('stoke')?null:names.has('stoke')||names.has('dampen')?'stoke':names.has('place')||names.has('ignite')?'place':null;
  const areaLabels = [...job.querySelectorAll('[aria-label],[title]')].filter(visible).flatMap(node => [node.getAttribute('aria-label'), node.getAttribute('title')]);
  const areas = areaLabels.map(label => norm(label).match(/^(\d+)\s+(?:fire\s+)?areas?$/)?.[1]).find(Boolean);
  const target=arsonTargetForJob(job,arsonTargets);
- if(Array.isArray(target?.availableActions)&&target.availableActions.map(Number).includes(332))igniteReady=true;
+ if(Array.isArray(target?.availableActions)){
+  const nativeActions=target.availableActions.map(Number);
+  if(nativeActions.includes(332))igniteReady=true;
+  if(nativeActions.includes(333)&&!nativeActions.includes(332)&&!names.has('place'))stage='stoke';
+ }
  const confirmed=arsonConfirmed(target);
  const tracked=target?.subID!=null?arsonPlacementLedger.get(String(target.subID)):null;
  if(tracked)for(const [k,n] of Object.entries(tracked))confirmed.placements[k]=Math.max(confirmed.placements[k]||0,n);
@@ -807,12 +837,14 @@ function renderArson(board){
   const {materials,locked}=arsonInventory(selector);counters.inventorySlots=materials.length+locked.length;if(!materials.length&&!locked.length)continue;
   const job=arsonJobForSelector(selector,board)|| (board!==document?arsonJobForSelector(selector,document):null);
   const rawInfo=job?arsonJobInfo(job):null;const identity=job&&(arsonRowIdentity(job)||job);const targetId=job&&arsonTargetForJob(job,arsonTargets)?.subID;let previous=identity&&arsonSelectionCache.get(identity);if(previous?.targetId!=null&&targetId!=null&&String(previous.targetId)!==String(targetId))previous=null;const info=rawInfo?arsonCachedInfo(rawInfo,previous,targetId):null;
+  if(info&&!info.stage&&previous?.lastInfo?.stage==='stoke'){info.stage='stoke';if(!info.requirements.length)info.requirements=previous.lastInfo.requirements;}
   // An open selector can still show native requested/recommended flags; do not claim a job match or red transition if ambiguous.
   const advisory={...(info?.stage?info:{stage:'place',requirements:[]}),previewSupport:true};
   const advice=rankArson(materials,advisory);
   for(const m of materials){const color=advice.marks.get(m.key);if(color){next.set(m.button,color);const wrap=m.button.closest('[class*=itemCellWrap]')||m.wrap;if(wrap&&selector.contains(wrap)&&visible(wrap)&&wrap!==m.button&&wrap.getBoundingClientRect().width>=m.button.getBoundingClientRect().width-2&&wrap.getBoundingClientRect().height<=m.button.getBoundingClientRect().height+24)next.set(wrap,color);}}
-  if(!advice.ready&&!advice.damp){const green=materials.find(m=>advice.marks.get(m.key)==='green'&&arsonFuels[m.key]);if(green)for(const x of locked)if(arsonFuels[x.key])next.set(x.button,x.kind===green.kind?'yellow':'orange');}
-  for(const x of locked)if(x.kind==='igniter'||x.kind==='damper'){next.set(x.button,'orange');if(x.wrap&&visible(x.wrap))next.set(x.wrap,'orange');}
+  if(advice.postIgnition){for(const x of locked){next.set(x.button,'red');if(x.wrap&&visible(x.wrap))next.set(x.wrap,'red');}}
+  if(!advice.postIgnition&&!advice.ready&&!advice.damp){const green=materials.find(m=>advice.marks.get(m.key)==='green'&&arsonFuels[m.key]);if(green)for(const x of locked)if(arsonFuels[x.key])next.set(x.button,x.kind===green.kind?'yellow':'red');}
+  for(const x of locked)if(!advice.postIgnition&&(x.kind==='igniter'||x.kind==='damper')){next.set(x.button,'red');if(x.wrap&&visible(x.wrap))next.set(x.wrap,'red');}
   if(job&&info?.stage&&materials.length){const items=arsonMaterialSnapshot(materials),cached=previous||{};cached.items=items;cached.targetId=targetId??cached.targetId;arsonSelectionCache.set(identity,cached);processed.add(job);arsonMirrorSelection(job,items,info,menus,next,advice,cached);}
  }
  // Retain selected-slot colour after the picker closes. Recompute from current job
@@ -950,9 +982,9 @@ setInterval(() => {
 }, 1000);
 // Retry visible native DOM markers on either crime; no network polling.
 setInterval(()=>{if(active()&&(arsonHash()||scammingHash()||!location.hash))schedule();},750);
-w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.15',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&Object.hasOwn(tiers,methodKey(t.scamMethod))).length};};
+w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.17',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&Object.hasOwn(tiers,methodKey(t.scamMethod))).length};};
 // A trusted hotkey captures structural counts while the game, not DevTools, has focus.
 document.addEventListener('keydown',e=>{if(e.isTrusted&&e.altKey&&e.shiftKey&&e.code==='KeyD'&&active()){try{const report=w.ACH_DIAGNOSTICS();console.info('[ACH diagnostic] '+JSON.stringify(report));}catch{console.info('[ACH diagnostic] Failed to inspect active layout');}}},true);
-console.info('[ACH 1.2.15] Loaded. Alt+Shift+D in the game logs structural counts.');
+console.info('[ACH 1.2.17] Loaded. Alt+Shift+D in the game logs structural counts.');
 schedule();
 })();
