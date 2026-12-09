@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.2
+// @version      1.2.3
 // @description  Highlight only the recommended native Scamming action. No panels or automatic actions.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
+// @match        https://torn.com/loader.php*
+// @match        https://torn.com/page.php*
 // @run-at       document-start
 // @grant        unsafeWindow
 // @license      MIT
@@ -130,57 +132,159 @@ function solveCore(t,mode='safe',opts={}){
  if(selected.index<0)return stop('No sufficiently safe move in model — inspect / abandon',{choices:ordered,suspicion:meta,merit:info});
  return {label:names[selected.index]+(selected.index===3?` ×${selected.boosts} then reassess (${names[selected.follow]})`:''),index:selected.index,choices:ordered,suspicion:meta,merit:info,selected};
 }
-function requestInfo(input,init,base){try{const u=new URL(typeof input==='string'?input:input?.url??String(input),base);if(u.origin!==new URL(base).origin||u.pathname!=='/page.php'||u.searchParams.get('sid')!=='crimesData')return null;const body=init?.body;return {type:u.searchParams.get('typeID')||(typeof body?.get==='function'?body.get('typeID'):typeof body==='string'?new URLSearchParams(body).get('typeID'):null)};}catch{return null;}}
+function requestInfo(input, init, base) {
+ try {
+  const url = new URL(typeof input === 'string' ? input : input?.url ?? String(input), base);
+  if (url.origin !== new URL(base).origin || !['/page.php', '/loader.php'].includes(url.pathname) || url.searchParams.get('sid') !== 'crimesData') return null;
+  const body = init?.body;
+  const fields = typeof body?.get === 'function' ? body : typeof body === 'string' ? new URLSearchParams(body) : null;
+  return {type: url.searchParams.get('typeID') || fields?.get('typeID') || null};
+ } catch {
+  return null;
+ }
+}
+async function requestType(copy) {
+ try {
+  const contentType = copy.headers.get('content-type') || '';
+  if (/^multipart\/form-data\b/i.test(contentType)) return (await copy.formData()).get('typeID');
+  return new URLSearchParams(await copy.text()).get('typeID');
+ } catch {
+  return null;
+ }
+}
 // UI-only adapter. Do not guess an index when the native layout is incomplete.
 function visible(e){return !!e&&e.isConnected!==false&&e.getClientRects().length>0&&getComputedStyle(e).visibility==='visible'&&getComputedStyle(e).display!=='none'&&!e.closest('[hidden], [aria-hidden=true]');}
 function usable(e){return visible(e)&&!e.disabled&&!e.matches('[disabled], [aria-disabled=true], [class*=disabled___]')&&!e.closest('[disabled], [aria-disabled=true], [inert], [class*=disabled___]');}
 function actionLabel(e){return [e.getAttribute('aria-label'),e.getAttribute('title'),e.textContent].map(norm).filter(Boolean);}
 function nativeAction(card,sol){
  if(!sol)return null;
- if(Number.isInteger(sol.index)&&sol.index>=0&&sol.index<5){const buttons=[...card.querySelectorAll('.response-type-button')].filter(visible);if(buttons.length!==5)return null;const target=buttons[sol.index];return usable(target)?target:null;}
+ if (Number.isInteger(sol.index) && sol.index >= 0 && sol.index < 5) {
+  const elements = [...card.querySelectorAll('.response-type-button')];
+  const visibleButtons = elements.filter(visible);
+  // Hidden actions occupy a native position when all five share one container.
+  const parent = elements[0]?.parentElement;
+  const completeGroup = elements.length === 5 && parent && elements.every(button => button.parentElement === parent);
+  const buttons = completeGroup ? elements : visibleButtons;
+  if (buttons.length !== 5) return null;
+  const target = buttons[sol.index];
+  return usable(target) ? target : null;
+ }
  if(sol.concern?.some(x=>x.viable)){const buttons=[...card.querySelectorAll('button, [role=button]')].filter(e=>usable(e)&&actionLabel(e).includes('resolve concern'));return buttons.length===1?buttons[0]:null;}
  return null;
 }
 function syncHighlights(previous,next){for(const e of previous)if(!next.has(e)){e.classList.remove('ach-recommend');e.removeAttribute?.('data-ach-next');}for(const e of next){if(!e.classList.contains('ach-recommend'))e.classList.add('ach-recommend');if(e.getAttribute('data-ach-next')!=='1')e.setAttribute?.('data-ach-next','1');}return next;}
 function parseTargets(data,previous=[]){const raw=data?.DB?.crimesByType?.targets;if(!Array.isArray(raw))return null;return raw.filter(x=>x&&typeof x==='object'&&typeof x.email==='string'&&x.email.includes('@')).slice(0,200).map(x=>{const t={subID:x.subID??x.id,email:x.email,scamMethod:String(x.scamMethod??''),pip:x.pip??(x.new&&goodBoard(x.bar)?0:undefined),bar:goodBoard(x.bar)?x.bar.map(norm):null,multiplierUsed:x.multiplierUsed??0,expire:x.expire,turns:x.turns??0,temptationAttempt:x.temptationAttempt,sensitivityAttempt:x.sensitivityAttempt,hesitationAttempt:x.hesitationAttempt,concernAttempt:x.concernAttempt};const matches=x.new?[]:previous.filter(old=>sameTarget(old,t));return observeTarget(matches.length===1?matches[0]:null,t);});}
-function targetForCard(card,items){const exact=new Set([...card.querySelectorAll('[class*=email___], span, div, p')].filter(e=>!e.children.length).map(e=>norm(e.textContent)));const emails=new Set((String(card.innerText??card.textContent??'').toLowerCase().match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}/g)||[]));const matches=items.filter(t=>t.email&&(exact.has(norm(t.email))||emails.has(norm(t.email))));return matches.length===1?matches[0]:null;}
-function scammingPayload(data,type){return String(type)==='12'||(!type&&Array.isArray(data?.DB?.crimesByType?.targets)&&data.DB.crimesByType.targets.some(t=>t&&tiers[methodKey(t.scamMethod)]));}
+function targetForCard(card, items) {
+ const addresses = new Set(items.map(t => norm(t.email)));
+ const emails = new Set(String(card.innerText ?? card.textContent ?? '').toLowerCase().match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/g) || []);
+ for (const element of card.querySelectorAll('[class*=email___], span, div, p')) {
+  if (element.children.length) continue;
+  const email = norm(element.textContent);
+  if (addresses.has(email) && visible(element)) emails.add(email);
+ }
+ const matches = items.filter(t => t.email && emails.has(norm(t.email)));
+ return matches.length === 1 ? matches[0] : null;
+}
+function scammingPayload(data,type){return String(type)==='12'||(!type&&Array.isArray(data?.DB?.crimesByType?.targets)&&data.DB.crimesByType.targets.some(t=>t&&Object.prototype.hasOwnProperty.call(tiers,methodKey(t.scamMethod))));}
 
 if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload};return;}
-const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
+const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
 const key='BFTD_ACH_settings_v1';let cfg={mode:'safe'};try{const saved=JSON.parse(localStorage.getItem(key));if(saved&&typeof saved==='object')cfg={...cfg,...saved};}catch{}
 if(!['safe','cash','decep','grift'].includes(cfg.mode))cfg.mode='safe';
-let state={targets:[]},seq=0,last=0,highlighted=new Set(),epoch=0,interaction=Date.now(),waiting=0,needsRefresh=false;const solutionCache=new Map();
+let state={targets:[]},seq=0,highlighted=new Set(),epoch=0,interaction=Date.now(),needsRefresh=false;
+const waiting = new Set();
+const solutionCache = new Map();
 const onCrimes=()=>new URLSearchParams(location.search).get('sid')==='crimes';
 const active=()=>document.visibilityState==='visible'&&document.hasFocus()&&onCrimes();
 // Recent interaction only; no background response processing or requests.
 const interacting=()=>active()&&Date.now()-interaction<=60000;
 const root=()=>document.querySelector('.scamming-root, [class*=scammingRoot___]');
-function route(){const h=location.hash.toLowerCase();return h.includes('scamming')||/typeid=12(?:\D|$)/.test(h)||root()?'12':'';}
-function ingest(data,type,n){if(!interacting()||n<last||n!==seq)return;waiting=0;if(!scammingPayload(data,type)){needsRefresh=true;cleanup();return;}const targets=parseTargets(data,state.targets);if(targets===null){needsRefresh=true;cleanup();return;}last=n;needsRefresh=false;state.targets=targets;schedule();}
-const original=w.fetch;if(typeof original==='function'){w.fetch=function(...args){
- const info=requestInfo(args[0],args[1],location.origin);const relevant=info&&(!info.type||String(info.type)==='12');const eligible=relevant&&interacting();const n=eligible?++seq:0,requestEpoch=epoch;let bodyCopy=null;
- if(eligible&&!info.type&&args[1]?.body==null&&typeof args[0]?.clone==='function'){try{bodyCopy=args[0].clone();}catch{}}
- if(relevant&&!eligible&&onCrimes()){needsRefresh=true;cleanup();}
- if(eligible){waiting=n;cleanup();}
- const result=Reflect.apply(original,this,args);
- const stillCurrent=()=>interacting()&&epoch===requestEpoch&&n===seq;
- if(eligible)Promise.resolve(result).then(async res=>{if(!stillCurrent())return;try{if(!res.ok)throw Error('response failed');let type=info.type;if(!type&&bodyCopy){try{type=new URLSearchParams(await bodyCopy.text()).get('typeID');}catch{}}if(!stillCurrent())return;const data=await res.clone().json();if(stillCurrent())ingest(data,type,n);}catch{if(stillCurrent()){waiting=0;needsRefresh=true;cleanup();}}},()=>{if(stillCurrent()){waiting=0;needsRefresh=true;cleanup();}});return result;};}
+const scammingHash=()=>location.hash.toLowerCase().includes('scamming')||/typeid=12(?:\D|$)/i.test(location.hash);
+function updateTargets(n, targets) {
+ // A confirmed Scamming response supersedes older requests even if they settle later.
+ for (const older of waiting) if (older <= n) waiting.delete(older);
+ needsRefresh = targets === null;
+ if (targets !== null) state.targets = targets;
+}
+const original = w.fetch;
+if (typeof original === 'function') {
+ w.fetch = function (...args) {
+  const [input, init] = args;
+  const info = requestInfo(input, init, location.href);
+  if (!info || (info.type && info.type !== '12') || !onCrimes()) return Reflect.apply(original, this, args);
+  const n = ++seq;
+  if (!interacting()) {
+   updateTargets(n, null);
+   cleanup();
+   return Reflect.apply(original, this, args);
+  }
+
+  let bodyCopy;
+  if (!info.type && init?.body == null && input?.body && typeof input.clone === 'function') {
+   try { bodyCopy = input.clone(); } catch {}
+  }
+  const requestEpoch = epoch;
+  const stillCurrent = () => epoch === requestEpoch && waiting.has(n) && interacting();
+  waiting.add(n);
+  cleanup();
+
+  async function readResponse(response) {
+   let copy;
+   try {
+    if (!stillCurrent()) return;
+    // Torn may start reading its response as soon as this function yields.
+    if (response?.ok) {
+     try { copy = response.clone(); } catch {}
+    }
+    const type = info.type || (bodyCopy ? await requestType(bodyCopy) : null);
+    if (!stillCurrent() || (type && type !== '12')) return;
+    if (!copy) {
+     updateTargets(n, null);
+     return;
+    }
+    const data = await copy.json();
+    if (!stillCurrent()) return;
+    const targets = scammingPayload(data, type) ? parseTargets(data, state.targets) : null;
+    updateTargets(n, targets);
+   } catch {
+    if (stillCurrent()) updateTargets(n, null);
+   } finally {
+    for (const branch of [copy, bodyCopy]) {
+     if (branch?.body && !branch.bodyUsed) void branch.body.cancel().catch(() => {});
+    }
+    if (epoch === requestEpoch) {
+     if (waiting.delete(n) && !interacting()) needsRefresh = true;
+     schedule();
+    }
+   }
+  }
+
+  try {
+   const result = Reflect.apply(original, this, args);
+   // Listen on Torn's promise directly, including across userscript realms.
+   result.then(readResponse, () => readResponse(null));
+   return result;
+  } catch (error) {
+   void readResponse(null);
+   throw error;
+  }
+ };
+}
 function style(){if(document.getElementById('ach-css'))return;const s=document.createElement('style');s.id='ach-css';s.textContent=`.response-type-button[data-ach-next="1"],.response-type-button.ach-recommend{border-radius:50%!important;outline:3px solid #28ed53!important;outline-offset:-4px!important;box-shadow:inset 0 0 0 4px #28ed53,0 0 5px rgba(40,237,83,.65)!important;}.ach-recommend:not(.response-type-button){outline:3px solid #28ed53!important;outline-offset:-3px!important;}`;(document.head||document.documentElement).append(s);}
 function cleanup(){highlighted=syncHighlights(highlighted,new Set());}
-function cachedAdvice(t){if(waiting||needsRefresh)return {label:'Waiting for updated board',index:-1,choices:[]};if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([cfg.mode,t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.observedMask,t.manualMask,t.calibration,t.visibleAffluent,t.manualAffluent,t.expire,validNum(t.expire)?Math.min(5,Math.floor((t.expire-Date.now()/1000)/7200)):null]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,cfg.mode));}return solutionCache.get(k);}
-function render(){if(!interacting()||route()!=='12'||waiting||needsRefresh){cleanup();return;}const r=root();if(!r){cleanup();return;}style();const next=new Set();
+function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([cfg.mode,t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.observedMask,t.manualMask,t.calibration,t.visibleAffluent,t.manualAffluent,t.expire,validNum(t.expire)?Math.min(5,Math.floor((t.expire-Date.now()/1000)/7200)):null]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,cfg.mode));}return solutionCache.get(k);}
+function render(){if(!interacting()||waiting.size||needsRefresh){cleanup();return;}const r=root();if(!r){cleanup();return;}style();const next=new Set();
  for(const card of r.querySelectorAll('.crime-option')){if(!visible(card))continue;const t=targetForCard(card,state.targets);if(!t||!t.bar)continue;
  t.visibleAffluent=[...card.querySelectorAll('span,div')].some(e=>e.children.length===0&&visible(e)&&norm(e.textContent)==='affluent');
  const target=nativeAction(card,cachedAdvice(t));if(target)next.add(target);
  }highlighted=syncHighlights(highlighted,next);
 }
 let pending=false;function schedule(){if(pending||!interacting())return;pending=true;setTimeout(()=>{pending=false;if(interacting())render();else cleanup();},80);}
-function start(){schedule();const obs=new MutationObserver(()=>{if(interacting())schedule();});obs.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','hidden','inert','data-ach-next']});setInterval(()=>{if(!interacting()){if(highlighted.size){needsRefresh=true;cleanup();}return;}if(highlighted.size&&state.targets.some(t=>validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000))schedule();},1000);}
-function resetRoute(){epoch++;waiting=0;needsRefresh=false;state.targets=[];last=seq+1;solutionCache.clear();cleanup();}
+function start(){schedule();const obs=new MutationObserver(()=>{if(interacting())schedule();});obs.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','aria-label','title','hidden','inert','open','data-ach-next']});setInterval(()=>{if(!interacting()){if(highlighted.size){needsRefresh=true;cleanup();}return;}if(highlighted.size&&state.targets.some(t=>validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000))schedule();},1000);}
+function resetRoute(){epoch++;waiting.clear();needsRefresh=false;state.targets=[];solutionCache.clear();cleanup();}
 function recordInteraction(e){if(e.isTrusted&&active()){if(Date.now()-interaction>60000&&state.targets.length)needsRefresh=true;interaction=Date.now();schedule();}}
 for(const type of ['pointerdown','touchstart','keydown','click','wheel'])document.addEventListener(type,recordInteraction,{capture:true,passive:true});
 function suspend(){resetRoute();interaction=0;}
-function resume(){if(active())interaction=0;cleanup();}
-window.addEventListener('blur',suspend);window.addEventListener('hashchange',()=>{const oldHash=location.hash; if(!oldHash.toLowerCase().includes('scamming')&&!/typeid=12(?:\D|$)/.test(oldHash)){resetRoute();}schedule();});window.addEventListener('focus',resume);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')suspend();else resume();});if(document.body)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
+function changeRoute(){if(!onCrimes()||!scammingHash())resetRoute();schedule();}
+window.addEventListener('blur',suspend);window.addEventListener('hashchange',changeRoute);window.addEventListener('popstate',changeRoute);window.addEventListener('focus',schedule);window.addEventListener('resize',schedule);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')suspend();else schedule();});if(document.body)start();else document.addEventListener('DOMContentLoaded',start,{once:true});
 })();
