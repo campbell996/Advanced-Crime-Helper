@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.24
+// @version      1.2.26
 // @description  Highlight Torn's native Scamming actions, Arson materials and Pickpocketing targets.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
@@ -22,7 +22,12 @@ let achTouchUntil=0;
 let achFocusLost=false;
 const achVisible=()=>achBrowser&&document.visibilityState==='visible'&&!document.hidden;
 const achTouchActive=()=>achVisible()&&!achFocusLost&&Date.now()<achTouchUntil;
-const achActive=()=>achVisible()&&!achFocusLost&&(document.hasFocus()||achTouchActive());
+// Native PDA foreground state, from the app's documented injected cache and events.
+const achPage=achBrowser?(typeof unsafeWindow!=='undefined'?unsafeWindow:window):null;
+const achValidPdaState=s=>s&&typeof s.isActiveTab==='boolean'&&typeof s.isWebViewVisible==='boolean'&&typeof s.isOnScreen==='boolean';
+let achPdaState=achValidPdaState(achPage?.__tornpda?.tab?.state)?achPage.__tornpda.tab.state:null;
+const achPdaForeground=()=>achPdaState===null?null:achPdaState.isActiveTab&&achPdaState.isWebViewVisible&&achPdaState.isOnScreen;
+const achActive=()=>achVisible()&&!achFocusLost&&(achPdaForeground()??(document.hasFocus()||achTouchActive()));
 const achParam=(part,name)=>{const p=new URLSearchParams(part);for(const [key,value] of p)if(key.toLowerCase()===name.toLowerCase())return value;return null;};
 const achCrimes=()=>achParam(location.search,'sid')?.toLowerCase()==='crimes';
 const achRoute=()=>{
@@ -38,10 +43,11 @@ if(achBrowser){
  const stop=()=>{achTouchUntil=0;achFocusLost=true;};
  const touch=e=>{if(!e.isTrusted||!achVisible()||!achCrimes())return;if(e.type==='touchstart'||e.type==='pointerdown'&&e.pointerType==='touch'){achFocusLost=false;achTouchUntil=Date.now()+10000;}};
  for(const type of ['touchstart','pointerdown'])document.addEventListener(type,touch,{capture:true,passive:true});
- window.addEventListener('blur',stop);window.addEventListener('pagehide',stop);document.addEventListener('freeze',stop);
+ window.addEventListener('blur',()=>{if(achPdaForeground()!==true)stop();});window.addEventListener('pagehide',stop);document.addEventListener('freeze',stop);
+ window.addEventListener('tornpda:tabState',e=>{if(!achValidPdaState(e.detail))return;achPdaState=e.detail;if(achPdaForeground()&&achVisible())achFocusLost=false;else stop();});
  window.addEventListener('focus',()=>{if(achVisible())achFocusLost=false;});
- document.addEventListener('visibilitychange',()=>{if(!achVisible())stop();else if(document.hasFocus())achFocusLost=false;});
- window.addEventListener('pageshow',()=>{if(achVisible()&&document.hasFocus())achFocusLost=false;});
+ document.addEventListener('visibilitychange',()=>{if(!achVisible())stop();else if(document.hasFocus()||achPdaForeground()===true)achFocusLost=false;});
+ window.addEventListener('pageshow',()=>{if(achVisible()&&(document.hasFocus()||achPdaForeground()===true))achFocusLost=false;});
 }
 
 (function () {
@@ -466,7 +472,7 @@ if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale
 const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
 // Single instance guard. Do not pretend to install if an old copy is already active.
 const oldInstance=Object.keys(w).some(k=>/^__BFTD_ACH_\d+__$/.test(k)&&w[k]===true);
-if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.24] Another ACH instance is active; disable old copies and reload.');return;}
+if(oldInstance||w.__BFTD_ACH_1211__){console.warn('[ACH 1.2.26] Another ACH instance is active; disable old copies and reload.');return;}
 w.__BFTD_ACH_1211__=true;
 const counters={requests:0,responses:0,scamResponses:0,arsonResponses:0,skipped:0,errors:0,renders:0,matchedRows:0,inventorySlots:0};
 let runtimeError=null;
@@ -481,10 +487,10 @@ const focusWaiters = new Set();
 const solutionCache = new Map();
 const onCrimes=achCrimes;
 const visibleCrimes=()=>achVisible()&&onCrimes();
-const active=()=>visibleCrimes()&&!achFocusLost&&((windowFocused??document.hasFocus())&&(!achTouchUntil||document.hasFocus()||achTouchActive())||achTouchActive());
+const active=()=>visibleCrimes()&&!achFocusLost&&(achPdaForeground()??((windowFocused??document.hasFocus())&&(!achTouchUntil||document.hasFocus()||achTouchActive())||achTouchActive()));
 const recent=()=>Date.now()-interaction<=interactionWindow;
 const interacting=()=>active()&&recent();
-const awaitingFocus=()=>windowFocused===undefined&&visibleCrimes()&&recent();
+const awaitingFocus=()=>achPdaForeground()!==false&&windowFocused===undefined&&visibleCrimes()&&recent();
 const root=()=>document.querySelector('.scamming-root, [class*=scammingRoot_]');
 const scammingHash=()=>achRoute()==='scamming';
 const arsonHash=()=>achRoute()==='arson';
@@ -1020,9 +1026,10 @@ function syncRoute() {
 }
 function changeRoute(){syncRoute();schedule();}
 for (const type of ['pointerdown','touchstart','keydown','click','wheel']) {
- document.addEventListener(type, event => { if (event.isTrusted && visibleCrimes() && (document.hasFocus() || achTouchActive())) resume(); }, {capture:true,passive:true});
+ document.addEventListener(type, event => { if (event.isTrusted && visibleCrimes() && (document.hasFocus() || achTouchActive() || achPdaForeground()===true)) resume(); }, {capture:true,passive:true});
 }
-window.addEventListener('blur', () => { windowFocused = false; suspend(); });
+window.addEventListener('blur', () => { if(achPdaForeground()!==true){windowFocused = false; suspend();} });
+window.addEventListener('tornpda:tabState',()=>{if(achPdaForeground()===null)return;if(achActive())resume();else{windowFocused=false;suspend();}});
 window.addEventListener('focus', resume);
 window.addEventListener('pagehide',()=>{windowFocused=false;suspend();});
 window.addEventListener('pageshow',()=>{if(achActive())resume();});
@@ -1032,7 +1039,7 @@ window.addEventListener('hashchange', changeRoute);
 window.addEventListener('popstate', changeRoute);
 document.addEventListener('visibilitychange', () => {
  if (document.visibilityState !== 'visible') suspend();
- else if (document.hasFocus()) resume();
+ else if (achActive()) resume();
 });
 
 const observer = new MutationObserver(schedule);
@@ -1044,10 +1051,10 @@ setInterval(() => {
 }, 1000);
 // Retry visible native DOM markers on either crime; no network polling.
 setInterval(()=>{if(active()&&(arsonHash()||scammingHash()||!location.hash))schedule();},750);
-w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.24',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),touchActive:achTouchActive(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&achOwn(tiers,methodKey(t.scamMethod))).length};};
+w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.26',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),touchActive:achTouchActive(),nativePdaForeground:achPdaForeground(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&achOwn(tiers,methodKey(t.scamMethod))).length};};
 // A trusted hotkey captures structural counts while the game, not DevTools, has focus.
 document.addEventListener('keydown',e=>{if(e.isTrusted&&e.altKey&&e.shiftKey&&e.code==='KeyD'&&active()){try{const report=w.ACH_DIAGNOSTICS();console.info('[ACH diagnostic] '+JSON.stringify(report));}catch{console.info('[ACH diagnostic] Failed to inspect active layout');}}},true);
-console.info('[ACH 1.2.24] Loaded. Alt+Shift+D in the game logs structural counts.');
+console.info('[ACH 1.2.26] Loaded. Alt+Shift+D in the game logs structural counts.');
 schedule();
 })();
 
@@ -1055,14 +1062,87 @@ schedule();
 (function () {
 'use strict';
 const clean = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g,' ');
-const groups = [
- ['drunk man','drunk woman','elderly man','elderly woman','homeless person','junkie'],
- ['young man','young woman'],
- ['laborer','postal worker','student','thug'],
- ['jogger','businessman','businesswoman'],
- ['classy lady','rich kid','sex worker','gang member','cyclist'], ['mobster','police officer']
-];
-const marks = new Map(groups.flatMap((names,i)=>names.map(n=>[n,i])));
+// Reference rules adapted from Crime Morale 1.4.15, tobytorn [1617955], MIT.
+// Preserve its exact target/activity/build combinations; ACH maps the six tiers to three colours.
+const PP_CYCLING = 0;
+const PP_DISTRACTED = 34; // eslint-disable-line no-unused-vars
+const PP_MUSIC = 102;
+const PP_LOITERING = 136;
+const PP_PHONE = 170;
+const PP_RUNNING = 204;
+const PP_SOLICITING = 238; // eslint-disable-line no-unused-vars
+const PP_STUMBLING = 272;
+const PP_WALKING = 306;
+const PP_BEGGING = 340;
+
+const PP_SKINNY = 'Skinny';
+const PP_AVERAGE = 'Average';
+const PP_ATHLETIC = 'Athletic';
+const PP_MUSCULAR = 'Muscular';
+const PP_HEAVYSET = 'Heavyset';
+const PP_ANY_BUILD = [PP_SKINNY, PP_AVERAGE, PP_ATHLETIC, PP_MUSCULAR, PP_HEAVYSET];
+
+const PP_MARKS = {
+  'Drunk Man': { level: 1, status: [PP_STUMBLING], build: PP_ANY_BUILD },
+  'Drunk Woman': { level: 1, status: [PP_STUMBLING], build: PP_ANY_BUILD },
+  'Homeless Person': { level: 1, status: [PP_BEGGING], build: [PP_AVERAGE] },
+  Junkie: { level: 1, status: [PP_STUMBLING], build: PP_ANY_BUILD },
+  'Elderly Man': { level: 1, status: [PP_WALKING], build: [PP_SKINNY, PP_AVERAGE, PP_ATHLETIC, PP_HEAVYSET] },
+  'Elderly Woman': { level: 1, status: [PP_WALKING], build: [PP_SKINNY, PP_AVERAGE, PP_ATHLETIC, PP_HEAVYSET] },
+
+  'Young Man': { level: 2, status: [PP_MUSIC], build: [PP_SKINNY, PP_AVERAGE, PP_ATHLETIC] },
+  'Young Woman': { level: 2, status: [PP_PHONE], build: [PP_SKINNY, PP_AVERAGE, PP_HEAVYSET] },
+  Student: { level: 2, status: [PP_PHONE], build: [PP_SKINNY, PP_AVERAGE] },
+  'Classy Lady': {
+    level: 2,
+    status: [PP_PHONE, PP_WALKING],
+    build: [PP_SKINNY, PP_HEAVYSET],
+    bestBuild: [PP_HEAVYSET],
+  },
+  Laborer: { level: 2, status: [PP_PHONE], build: PP_ANY_BUILD },
+  'Postal Worker': { level: 2, status: [PP_WALKING], build: [PP_AVERAGE] },
+
+  'Rich Kid': {
+    level: 3,
+    status: [PP_WALKING, PP_PHONE],
+    build: [PP_SKINNY, PP_ATHLETIC, PP_HEAVYSET],
+    bestBuild: [PP_ATHLETIC],
+  },
+  'Sex Worker': { level: 3, status: [PP_PHONE], build: [PP_SKINNY, PP_AVERAGE], bestBuild: [PP_AVERAGE] },
+  Thug: { level: 3, status: [PP_RUNNING], build: [PP_SKINNY, PP_AVERAGE, PP_ATHLETIC], bestBuild: [PP_SKINNY] },
+
+  Businessman: {
+    level: 4,
+    status: [PP_PHONE],
+    build: [PP_AVERAGE, PP_MUSCULAR, PP_HEAVYSET],
+    bestBuild: [PP_MUSCULAR, PP_HEAVYSET],
+  },
+  Businesswoman: {
+    level: 4,
+    status: [PP_PHONE],
+    build: [PP_SKINNY, PP_AVERAGE, PP_ATHLETIC],
+    bestBuild: [PP_ATHLETIC],
+  },
+  'Gang Member': {
+    level: 4,
+    status: [PP_LOITERING],
+    build: [PP_AVERAGE, PP_ATHLETIC, PP_MUSCULAR],
+    bestBuild: [PP_AVERAGE],
+  },
+  Jogger: { level: 4, status: [PP_WALKING], build: [PP_ATHLETIC, PP_MUSCULAR], bestBuild: [PP_MUSCULAR] },
+  Mobster: { level: 4, status: [PP_WALKING], build: [PP_SKINNY] },
+
+  Cyclist: { level: 5, status: [PP_CYCLING], build: ['1.52 m', `5'0"`, '1.62 m', `5'4"`] },
+  'Police Officer': {
+    level: 6,
+    status: [PP_RUNNING],
+    build: PP_ANY_BUILD,
+    bestBuild: [PP_SKINNY, '1.52 m', `5'0"`, '1.62 m', `5'4"`],
+  },
+};
+const marks = new Map(Object.entries(PP_MARKS).map(([name,rule])=>[name.toLowerCase(),rule]));
+const spriteActivities={0:'cycling',34:'distracted',102:'listening to music',136:'loitering',170:'on phone',204:'running',238:'soliciting',272:'stumbling',306:'walking',340:'begging'};
+function parsePickSprite(raw){const m=String(raw??'').trim().match(/^(-?\d+)px$/);return m?spriteActivities[-Number(m[1])]||'':'';}
 const builds = ['average','athletic','skinny','muscular','heavyset'];
 const activities = ['listening to music','on the phone','on phone','distracted','stumbling','walking','loitering','running','cycling','jogging','begging','soliciting','working','standing'];
 // Guide-informed heuristic bands, not server probabilities. Skill thresholds are intentionally conservative.
@@ -1077,32 +1157,30 @@ function parsePickActivity(raw){
 function parsePickName(raw){
  const t=clean(raw);return [...marks.keys()].find(k=>t===k||new RegExp('^'+k+'\\s*(?=\\d+\\s*[ms]\\b|[★☆✦✧]|$)').test(t))||'';
 }
-function pickpocketRisk(mark,build,activity,skill){
- mark=clean(mark);build=clean(build);activity=clean(activity).replace('on the phone','on phone');
- if(!marks.has(mark))return null;
- const knownSkill=skill!==null&&skill!==undefined&&skill!==''&&Number.isFinite(Number(skill))&&Number(skill)>=1&&Number(skill)<=100;
- const level=knownSkill?Number(skill):1;
- const group=marks.get(mark);const threshold=({cyclist:90,mobster:100})[mark]??[1,20,40,65,65,110][group];
- let margin=level-threshold;
- if(['on phone','listening to music','stumbling','begging'].includes(activity))margin+=7;
- else if(activity==='distracted')margin+=2;
- else if(['running','cycling','jogging'].includes(activity))margin-=12;
- if(['thug','police officer'].includes(mark)&&activity==='running')margin+=18;
- if(['jogger','cyclist'].includes(mark)&&activity==='walking')margin+=5;
- if(['thug','gang member','junkie','homeless person'].includes(mark)&&activity==='loitering')margin-=6;
- if(['drunk man','drunk woman','sex worker','laborer'].includes(mark)&&activity==='distracted')margin-=8;
- if(mark==='businessman'&&activity==='walking')margin-=8;
- if(build==='muscular'||build==='athletic')margin-=4;
- if(build==='skinny')margin+=2;
- if(mark==='mobster')margin-=20;
- const known=knownSkill&&builds.includes(build)&&activities.includes(activity);
- // Missing inputs cannot promote a target to green; very hard marks remain cautious even at max skill.
- if(mark==='police officer')return 'red';
- if(margin>=10&&known)return 'green';
- if(margin>=-15)return 'orange';
- return 'red';
+function pickpocketTier(mark,physical,activity){
+ const rule=marks.get(clean(mark));if(!rule)return null;
+ const status=clean(activity).replace('on the phone','on phone');
+ const icon=Object.keys(spriteActivities).find(k=>spriteActivities[k]===status);
+ const props=clean(physical);
+ if(icon===undefined||!rule.status.includes(Number(icon))||!rule.build.some(b=>props.includes(b.toLowerCase())))return null;
+ return rule.level;
 }
-if(typeof module==='object'&&module.exports){module.exports.pickpocketRisk=pickpocketRisk;module.exports.parseNativePickSkill=parseNativePickSkill;module.exports.parsePickBuild=parsePickBuild;module.exports.parsePickActivity=parsePickActivity;module.exports.parsePickName=parsePickName;return;}
+// Keep exact Crime Morale matches unchanged; extend only previously unmatched combinations.
+// These conservative fallback bands are ACH estimates, not measured server odds.
+function pickpocketAssessment(mark,physical,activity){
+ const rule=marks.get(clean(mark));if(!rule)return {color:null,source:'unknown'};
+ const status=parsePickActivity(activity),props=clean(physical);
+ const tier=pickpocketTier(mark,props,status);
+ if(tier!==null)return {color:tier===1?'green':tier<=3?'orange':'red',source:'reference'};
+ const knownBuild=!!parsePickBuild(props)||PP_MARKS.Cyclist.build.some(b=>props.includes(b.toLowerCase()));
+ if(!knownBuild||!status)return {color:null,source:'unknown'};
+ const statusMatch=rule.status.some(id=>spriteActivities[id]===status);
+ const buildMatch=rule.build.some(b=>props.includes(b.toLowerCase()));
+ return {color:rule.level===1&&(statusMatch!==buildMatch)?'orange':'red',source:'estimated'};
+}
+// The reference does not use player skill; preserve it as diagnostics only.
+function pickpocketRisk(mark,physical,activity,skill){return pickpocketAssessment(mark,physical,activity).color;}
+if(typeof module==='object'&&module.exports){module.exports.pickpocketRisk=pickpocketRisk;module.exports.pickpocketAssessment=pickpocketAssessment;module.exports.pickpocketTier=pickpocketTier;module.exports.parsePickSprite=parsePickSprite;module.exports.pickpocketRules=PP_MARKS;module.exports.parseNativePickSkill=parseNativePickSkill;module.exports.parsePickBuild=parsePickBuild;module.exports.parsePickActivity=parsePickActivity;module.exports.parsePickName=parsePickName;return;}
 if(typeof window==='undefined'||window.__BFTD_ACH_PICK_1222__)return;
 window.__BFTD_ACH_PICK_1222__=true;
 const ATTR='data-ach-pick-risk';
@@ -1171,22 +1249,28 @@ function extract(row){
  const matchName=e=>parsePickName([...e.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join(' '))||parsePickName(e.textContent);
  let name=list.find(e=>visible(e)&&matchName(e));if(!name)return null;
  const mark=matchName(name);
- const phys=row.querySelector('[class*=physicalPropsButton],[data-build]');const prop=clean([phys?.getAttribute('data-build'),phys?.getAttribute('aria-label'),phys?.title,phys?.textContent,section?.children[1]?.textContent,row.textContent].filter(Boolean).join(' '));
+ const phys=row.querySelector('[class*=physicalProps___],[class*=physicalPropsButton],[data-build]');const prop=clean([phys?.getAttribute('data-build'),phys?.getAttribute('aria-label'),phys?.title,phys?.textContent,section?.children[1]?.textContent,row.textContent].filter(Boolean).join(' '));
  const build=parsePickBuild(prop);
  let act=row.querySelector('[class*="activity"], [data-activity]');
  const matchActivity=e=>parsePickActivity([e.getAttribute('data-activity'),e.getAttribute('aria-label'),e.getAttribute('title'),e.textContent,...[...e.querySelectorAll('[aria-label],[title],[data-activity]')].map(x=>[x.getAttribute('aria-label'),x.getAttribute('title'),x.getAttribute('data-activity')].filter(Boolean).join(' '))].filter(Boolean).join(' '));
  if(!act||!matchActivity(act))act=[...row.querySelectorAll('span,div,p,[title],[aria-label]')].reverse().find(e=>visible(e)&&matchActivity(e));
- const activity=act?matchActivity(act):'';
- return {name,act,mark,build,activity};
+ // Crime Morale reads the actual native sprite offset, including icon-only PDA rows.
+ const timer=row.querySelector('[class*="timerCircle___"]');
+ const icon=timer?.querySelector('[class*="icon___"]');
+ const sprite=icon?parsePickSprite(getComputedStyle(icon).backgroundPositionY):'';
+ const activity=sprite||(act?matchActivity(act):'');
+ // Use the native physical properties rather than a broad row containing outcome text.
+ const physical=phys?clean([phys.textContent,phys.getAttribute('data-build'),phys.getAttribute('aria-label'),phys.title].filter(Boolean).join(' ')):clean(section?.children[1]?.textContent||prop);
+ return {name,act:act||timer,timer,mark,build,physical,activity};
 }
 // A disabled action control describes whether the player can act now, not whether
 // a target exists. Low nerve and native response animations can disable every button.
 function targetUnavailable(row){
  return !!row.closest('[data-available="false"],[data-target-available="false"],[data-unavailable="true"],[data-target-status="expired" i],[data-target-status="unavailable" i],[data-target-status="gone" i]');
 }
-let marked=new Set(),queued=false,lastSkill=null,skillSource="unavailable",inputCounts={targets:0,missingBuild:0,missingActivity:0,green:0,orange:0,red:0};
+let marked=new Set(),queued=false,lastSkill=null,skillSource="unavailable",inputCounts={targets:0,missingBuild:0,missingActivity:0,green:0,orange:0,red:0,reference:0,estimated:0};
 // Expose only the skill and counts, not target identities or response contents.
-window.ACH_PICKPOCKET_DIAGNOSTICS=()=>({version:'1.2.24',onPickpocketing:route(),skill:route()?lastSkill:null,skillSource:route()?skillSource:null,inputs:route()?{...inputCounts}:null,markedElements:route()?marked.size:0,colors:route()?[...marked].reduce((a,e)=>{const c=e.getAttribute(ATTR);if(c)a[c]=(a[c]||0)+1;return a;},{}):{}});
+window.ACH_PICKPOCKET_DIAGNOSTICS=()=>({version:'1.2.26',onPickpocketing:route(),skill:route()?lastSkill:null,skillSource:route()?skillSource:null,inputs:route()?{...inputCounts}:null,markedElements:route()?marked.size:0,colors:route()?[...marked].reduce((a,e)=>{const c=e.getAttribute(ATTR);if(c)a[c]=(a[c]||0)+1;return a;},{}):{}});
 function clear(){for(const e of marked)e.removeAttribute(ATTR);marked.clear();}
 function render(){
  if(!active())return;
@@ -1197,10 +1281,10 @@ function render(){
  const observedSkill=native??progress??readSkill(board)??(board!==document?readSkill(document):null);
  if(observedSkill!==null){lastSkill=observedSkill;skillSource=native!==null?'native statistic':progress!==null?'progress bar':'other native marker';}
  else if(lastSkill!==null)skillSource='last observed skill';
- inputCounts={targets:0,missingBuild:0,missingActivity:0,green:0,orange:0,red:0};
+ inputCounts={targets:0,missingBuild:0,missingActivity:0,green:0,orange:0,red:0,reference:0,estimated:0};
  const skill=lastSkill;
  const next=new Set();
- if(!document.getElementById('ach-pick-css')){const css=document.createElement('style');css.id='ach-pick-css';css.textContent=`[${ATTR}="green"]{color:#36d467!important}[${ATTR}="orange"]{color:#ffab38!important}[${ATTR}="red"]{color:#ff5151!important}[${ATTR}] span,[${ATTR}] div,[${ATTR}] svg,[${ATTR}] i,[${ATTR}] path{color:inherit!important}[${ATTR}] svg{color:inherit!important}`; (document.head||document.documentElement).append(css);}
+ if(!document.getElementById('ach-pick-css')){const css=document.createElement('style');css.id='ach-pick-css';css.textContent=`[${ATTR}="green"]{color:#36d467!important}[${ATTR}="orange"]{color:#ffab38!important}[${ATTR}="red"]{color:#ff5151!important}[${ATTR}] span,[${ATTR}] div,[${ATTR}] svg,[${ATTR}] i,[${ATTR}] path{color:inherit!important}[${ATTR}] svg{color:inherit!important}[${ATTR}="green"] .CircularProgressbar-path{stroke:#36d467!important}[${ATTR}="orange"] .CircularProgressbar-path{stroke:#ffab38!important}[${ATTR}="red"] .CircularProgressbar-path{stroke:#ff5151!important}[${ATTR}="green"] [class*="icon___"]{filter:brightness(0) saturate(100%) invert(65%) sepia(45%) saturate(800%) hue-rotate(85deg)}[${ATTR}="orange"] [class*="icon___"]{filter:brightness(0) saturate(100%) invert(79%) sepia(75%) saturate(1000%) hue-rotate(335deg)}[${ATTR}="red"] [class*="icon___"]{filter:brightness(0) saturate(100%) invert(42%) sepia(90%) saturate(1800%) hue-rotate(335deg)}`; (document.head||document.documentElement).append(css);}
  const candidates=new Set(board.querySelectorAll('.crime-option,[class*="crimeOptionWrapper"],[class*="crimeOption___"],[data-pickpocket-target]'));
  // Fallback to the nearest row enclosing native title, activity and attempt control.
  for(const e of board.querySelectorAll('[class*="titleAndProps"]')){
@@ -1212,15 +1296,15 @@ function render(){
   // Keep risk colours while a visible target remains, even if its action is disabled
   // or temporarily absent during a redraw. Explicit target unavailability is handled above.
   const data=extract(row);if(!data||(!attempt&&(!data.build||!data.activity)))continue;
-  const color=pickpocketRisk(data.mark,data.build,data.activity,skill);if(!color)continue;
-  inputCounts.targets++;if(!data.build)inputCounts.missingBuild++;if(!data.activity)inputCounts.missingActivity++;inputCounts[color]++;
-  for(const e of [data.name,data.act])if(e&&visible(e)){if(e.getAttribute(ATTR)!==color)e.setAttribute(ATTR,color);next.add(e);}
+  const assessment=pickpocketAssessment(data.mark,data.physical,data.activity);const color=assessment.color;
+  inputCounts.targets++;if(!data.build)inputCounts.missingBuild++;if(!data.activity)inputCounts.missingActivity++;if(!color){inputCounts.unmatched=(inputCounts.unmatched||0)+1;continue;}inputCounts[color]++;inputCounts[assessment.source]++;
+  for(const e of [data.name,data.act,data.timer])if(e&&visible(e)){if(e.getAttribute(ATTR)!==color)e.setAttribute(ATTR,color);next.add(e);}
  }
  for(const e of marked)if(!next.has(e))e.removeAttribute(ATTR);marked=next;
 }
 function schedule(){if(queued||!active()||(!route()&&!marked.size))return;queued=true;achMicrotask(()=>{queued=false;try{render();}catch(e){console.warn('[ACH Pickpocket] render error',e?.name);}});}
 new MutationObserver(schedule).observe(document,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','hidden','title','aria-label','data-crime-skill','data-skill-level','data-activity','data-available','data-target-available','data-unavailable','data-target-status','aria-valuenow',ATTR]});
-for(const event of ['hashchange','popstate','focus','resize','pageshow'])window.addEventListener(event,schedule);
+for(const event of ['hashchange','popstate','focus','resize','pageshow','tornpda:tabState'])window.addEventListener(event,schedule);
 for(const event of ['touchstart','pointerdown','click'])document.addEventListener(event,e=>{if(e.isTrusted)schedule();},{capture:true,passive:true});
 document.addEventListener('visibilitychange',schedule);
 setInterval(schedule,750);
@@ -1245,12 +1329,12 @@ const guides=[
  'After ignition, the helper considers available forecasts and job objectives. Green indicates a recommended follow-up; red indicates a poor choice or no additional action recommended. Unmarked options mean the available evidence is insufficient.',
  'Check every native objective yourself, especially special requirements and insurance conditions. Damage alone does not prove success. Unknown live response fields, estimated thresholds and forecasts can make advice incomplete; successful claims and maximum payouts are not guaranteed.']},
  {id:'pickpocketing',title:'Pickpocketing helper',intro:'Target names and activity indicators show estimated in-game difficulty.',legend:[['green','Green','Lower estimated risk.'],['orange','Orange','Moderate estimated risk.'],['red','Red','Higher estimated risk.']],items:[
- 'The estimate combines current Pickpocketing skill, 22 supported target types, body build (average, skinny, athletic, muscular or heavyset), current activity and explicit availability.',
- 'Colours recalculate when skill, build or activity changes or new targets appear. Visible targets retain colours at zero nerve or when their action buttons are temporarily disabled.',
- 'Explicitly unavailable, expired or removed targets are not recommended. Missing inputs limit confidence; a green target is not a guaranteed success.',
- 'Choose targets and press PICKPOCKET yourself. No automatic actions or extra game requests are made.','If no easy targets ever turn green, run ACH_PICKPOCKET_DIAGNOSTICS() in the developer console to verify the detected skill. A null skill means it has not been detected.']}
+ 'Uses Crime Morale 1.4.15 (tobytorn, MIT) matching rules for 22 supported target types, body build or height, and native activity icon. Original tiers 1 = green, 2–3 = orange, 4–6 = red. Other recognised combinations receive conservative ACH estimates: easy targets with one mismatched condition are orange; other mismatches are red. These additional ratings are not Crime Morale rules.',
+ 'Colours recalculate when build or activity changes or new targets appear. Skill is shown for information only, as the reference rules do not use skill. Visible targets retain colours at zero nerve or when their action buttons are temporarily disabled.',
+ 'Explicitly unavailable, expired or removed targets are not recommended. An unmarked target is unavailable or lacks recognised information; a green target is not a guaranteed success.',
+ 'Choose targets and press PICKPOCKET yourself. No automatic actions or extra game requests are made.','If colours are missing, inspect ACH_PICKPOCKET_DIAGNOSTICS() for target, unmatched and missing-input counts. No skill reading is required for highlighting.']}
 ];
-const rules=['ACH is advisory only. All game actions remain manual; no API key or additional game requests are needed.','Only the three helpers listed here currently have active inline highlighting.','If highlights are missing, ensure only one ACH version is enabled and reload Torn. Alt+Shift+D while the game has focus logs structural diagnostics for Scamming and Arson in the developer console.','On Torn PDA: install this same script, choose Injection time = Start, reload the game and tap inside the current crime page. Hidden or background pages are not processed.','The help dropdown is informational only. It does not alter strategies, settings, nerve or native controls. On PDA, use Start injection and tap the visible crime page if focus is not detected.'];
+const rules=['ACH is advisory only. All game actions remain manual; no API key or additional game requests are needed.','Only the three helpers listed here currently have active inline highlighting.','If highlights are missing, ensure only one ACH version is enabled and reload Torn. Alt+Shift+D while the game has focus logs structural diagnostics for Scamming and Arson in the developer console.','On Torn PDA: install this same script with Injection time = Start. Reload the game. Native active-tab state is used when available; older PDA versions may require a tap inside the crime page. Hidden or background pages are not processed.','The help dropdown is informational only. It does not alter strategies, settings, nerve or native controls. On PDA, use Start injection; if native tab state is unavailable, tap the visible crime page.'];
 const selectors={scamming:'.scamming-root,[class*="scammingRoot_"]',arson:'.arson-root,[class*="arsonRoot_"]',pickpocketing:'.pickpocketing-root,[class*="pickpocketingRoot"]'};
 const route=achRoute;
 const active=achActive;
@@ -1267,12 +1351,12 @@ function addCSS(){if(document.getElementById(CSS))return;const st=make('style');
 `; (document.head||document.documentElement).append(st);}
 function build(id){const panel=make('details');panel.id=ID;panel.dataset.achHelpRoute=id;panel.append(make('summary','ACH — Help & colour guide'));const body=make('div');body.className='ach-help-body';const current=make('p','Current crime: '+guides.find(g=>g.id===id).title.replace(' helper',''));current.className='ach-help-current';body.append(current);
  for(const guide of [...guides.filter(g=>g.id===id),...guides.filter(g=>g.id!==id)]){const section=make('section');section.dataset.achHelpTopic=guide.id;section.append(make('h4',guide.title),make('p',guide.intro));if(guide.legend){const legend=make('div');legend.className='ach-help-legend';for(const [key,name,description] of guide.legend){const row=make('div');row.className='ach-help-key';const dot=make('span');dot.className='ach-help-dot';dot.setAttribute('aria-hidden','true');dot.style.setProperty('--ach-help-swatch',({green:'#36d467',yellow:'#ffe22e',orange:'#ffab38',red:'#ff5151'})[key]);const text=make('span');text.append(make('strong',name+' — '),document.createTextNode(description));row.append(dot,text);legend.append(row);}section.append(legend);}section.append(list(guide.items));body.append(section);}
- const general=make('section');general.append(make('h4','General information & troubleshooting'),list(rules));body.append(general);const version=make('p','Advanced Crime Helper v1.2.24 • Estimates, not guaranteed outcomes.');version.className='ach-help-version';body.append(version);panel.append(body);return panel;}
+ const general=make('section');general.append(make('h4','General information & troubleshooting'),list(rules));body.append(general);const version=make('p','Advanced Crime Helper v1.2.26 • Estimates, not guaranteed outcomes.');version.className='ach-help-version';body.append(version);panel.append(body);return panel;}
 let previous=null,panel=null,queued=false,wasOpen=false;
-function render(){if(!active())return;const id=route();if(id!==previous){panel?.remove();panel=null;wasOpen=false;previous=id;}if(!id)return;const anchor=anchorFor(id);if(!anchor||!anchor.parentElement){if(panel?.isConnected){wasOpen=panel.open;panel.remove();}return;}addCSS();if(!panel){panel=build(id);panel.open=wasOpen;}if(panel.parentElement!==anchor.parentElement||panel.nextElementSibling!==anchor){anchor.before(panel);}if(id==='pickpocketing'){let status=panel.querySelector('.ach-pick-skill-status');if(!status){status=make('p');status.className='ach-pick-skill-status';panel.querySelector('.ach-help-current').after(status);}const d=window.ACH_PICKPOCKET_DIAGNOSTICS?.();const skill=d?.skill;const message=(skill==null?'Detected Pickpocketing skill: unavailable — green recommendations withheld.':'Detected Pickpocketing skill: '+skill+' ('+d.skillSource+')')+(d?.inputs?' • Targets: '+d.inputs.targets+' • Green: '+d.inputs.green+' • Missing build: '+d.inputs.missingBuild+' • Missing activity: '+d.inputs.missingActivity:'');if(status.textContent!==message)status.textContent=message;}}
+function render(){if(!active())return;const id=route();if(id!==previous){panel?.remove();panel=null;wasOpen=false;previous=id;}if(!id)return;const anchor=anchorFor(id);if(!anchor||!anchor.parentElement){if(panel?.isConnected){wasOpen=panel.open;panel.remove();}return;}addCSS();if(!panel){panel=build(id);panel.open=wasOpen;}if(panel.parentElement!==anchor.parentElement||panel.nextElementSibling!==anchor){anchor.before(panel);}if(id==='pickpocketing'){let status=panel.querySelector('.ach-pick-skill-status');if(!status){status=make('p');status.className='ach-pick-skill-status';panel.querySelector('.ach-help-current').after(status);}const d=window.ACH_PICKPOCKET_DIAGNOSTICS?.();const skill=d?.skill;const message=(skill==null?'Detected Pickpocketing skill: unavailable (not required for reference colours).':'Detected Pickpocketing skill: '+skill+' ('+d.skillSource+')')+(d?.inputs?' • Targets: '+d.inputs.targets+' • Green: '+d.inputs.green+' • Missing build: '+d.inputs.missingBuild+' • Missing activity: '+d.inputs.missingActivity+' • Reference: '+(d.inputs.reference||0)+' • Estimated: '+(d.inputs.estimated||0)+' • Unknown: '+(d.inputs.unmatched||0):'');if(status.textContent!==message)status.textContent=message;}}
 function schedule(){if(queued||!active())return;if(!route()&&!panel)return;queued=true;achMicrotask(()=>{queued=false;try{render();}catch(e){console.warn('[ACH Help] render error',e?.name);}});}
 new MutationObserver(schedule).observe(document,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','hidden','aria-hidden','aria-label','title','data-crime-skill','data-skill-level','aria-valuenow']});
-for(const event of ['hashchange','popstate','focus','resize','pageshow'])window.addEventListener(event,schedule);
+for(const event of ['hashchange','popstate','focus','resize','pageshow','tornpda:tabState'])window.addEventListener(event,schedule);
 for(const event of ['touchstart','pointerdown','click'])document.addEventListener(event,e=>{if(e.isTrusted)schedule();},{capture:true,passive:true});document.addEventListener('visibilitychange',schedule);schedule();
 })();
 
