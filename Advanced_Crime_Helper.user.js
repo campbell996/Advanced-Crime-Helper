@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.3
-// @description  Highlight only the recommended native Scamming action. No panels or automatic actions.
+// @version      1.2.4
+// @description  Highlight the native Scamming action that prioritizes the $$$ payout.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
 // @match        https://torn.com/loader.php*
@@ -106,27 +106,33 @@ function solveCore(t,mode='safe',opts={}){
  const expiry=validNum(t.expire)&&t.expire>0?t.expire-Date.now()/1000:null;
  const table=displacement[tiers[methodKey(t.scamMethod)]],memo=new Map(),boards=new Map();
  const utility=(k,mask)=>reward[k]?(decep?(mask===15?25:0):grift?(reward[k]>=2?25+reward[k]/10:0):cash?3*reward[k]:reward[k]+1):0;
- const empty={value:0,pathRisk:0,completion:0,progress:0,index:-1};
+ const empty={value:0,pathRisk:0,completion:0,highPayout:0,mediumPayout:0,progress:0,index:-1};
  function getBoard(g,p,cleared){if(g===0&&cleared===0n)return bar;const k=`${g}:${p}:${cleared}`;if(!boards.has(k)){const b=cleared?bar.map((v,i)=>(cleared&(1n<<BigInt(i)))?'neutral':v):bar;boards.set(k,projectedBar(b,s,g,p));}return boards.get(k);}
- function eligible(a){return a.red<=limit+1e-10&&a.pathRisk<=limit+1e-10&&a.value>0;}
- function choose(list){return list.filter(eligible).sort((a,b)=>b.value-a.value||a.pathRisk-b.pathRisk||a.index-b.index)[0]||empty;}
+ function eligible(a){return a.red<=limit+1e-10&&a.pathRisk<=limit+1e-10&&(cash?a.completion>0:a.value>0);}
+ function byValue(a,b){return b.value-a.value||a.pathRisk-b.pathRisk||a.index-b.index;}
+ // Rank cash-out probabilities over the modeled route, including moves after the next landing.
+ function byPayout(a, b) {
+  return b.highPayout - a.highPayout || b.mediumPayout - a.mediumPayout || b.completion - a.completion || byValue(a, b);
+ }
+ const compare = cash ? byPayout : byValue;
+ function choose(list){return list.filter(eligible).sort(compare)[0]||empty;}
  function actions(pos,stack,left,g,started,mask,cleared,waits){const b=getBoard(g,pos,cleared),list=[];const v=utility(b[pos],mask);
-  if(v)list.push({index:4,value:v,red:0,soft:0,reward:1,high:b[pos]==='high'?1:0,pathRisk:0,completion:1,progress:0,nerve:3});
+  if(v)list.push({index:4,value:v,red:0,soft:0,reward:1,high:b[pos]==='high'?1:0,pathRisk:0,completion:1,highPayout:b[pos]==='high'?1:0,mediumPayout:b[pos]==='medium'?1:0,progress:0,nerve:3});
   if(left<=0||['fail','concern','hesitation'].includes(b[pos]))return list;
-  for(let index=0;index<3;index++){if(index===2&&pos===0)continue;const range=table[index][stack],stats=landingStats(b,pos,range);let value=0,pathRisk=0,completion=0,progress=0;
+  for(let index=0;index<3;index++){if(index===2&&pos===0)continue;const range=table[index][stack],stats=landingStats(b,pos,range);let value=0,pathRisk=0,completion=0,highPayout=0,mediumPayout=0,progress=0;
    for(const o of stats.outcomes){if(o.critical){value-=penalty;pathRisk++;continue;}
     const flag=bit(o.kind),newFlag=decep&&flag&&!(mask&flag),nextMask=mask|flag;
     // Merit-only continuation scenarios: concern clears after two modeled attempts; hesitation clears after a modeled wait. Not empirical probabilities.
-    if(o.kind==='concern'||o.kind==='hesitation'){if(!merit){value-=cash?1.5:3;continue;}const attempts=o.kind==='concern'?2:0;if(o.kind==='hesitation'&&(expiry===null||expiry<(waits+1)*7200)){continue;}if(left<1+attempts){continue;}const child=best(o.end,0,left-1-attempts,g+1+attempts,true,nextMask,cleared|groupMasks[o.landing],waits+(o.kind==='hesitation'?1:0));value+=child.value+(newFlag?1:0)-attempts*cost;pathRisk+=child.pathRisk;completion+=child.completion;progress+=(newFlag?1:0)+child.progress;continue;}
+    if(o.kind==='concern'||o.kind==='hesitation'){if(!merit){value-=cash?1.5:3;continue;}const attempts=o.kind==='concern'?2:0;if(o.kind==='hesitation'&&(expiry===null||expiry<(waits+1)*7200)){continue;}if(left<1+attempts){continue;}const child=best(o.end,0,left-1-attempts,g+1+attempts,true,nextMask,cleared|groupMasks[o.landing],waits+(o.kind==='hesitation'?1:0));value+=child.value+(newFlag?1:0)-attempts*cost;pathRisk+=child.pathRisk;completion+=child.completion;highPayout+=child.highPayout;mediumPayout+=child.mediumPayout;progress+=(newFlag?1:0)+child.progress;continue;}
     const extra=o.kind==='sensitivity'?1:0;const child=best(o.end,0,left-1,g+1+extra,true,nextMask,cleared,waits);
-    value+=child.value+(newFlag?1:0)-(o.hazard?(merit?.1:cash?1:2):0);pathRisk+=child.pathRisk;completion+=child.completion;progress+=(newFlag?1:0)+child.progress;
+    value+=child.value+(newFlag?1:0)-(o.hazard?(merit?.1:cash?1:2):0);pathRisk+=child.pathRisk;completion+=child.completion;highPayout+=child.highPayout;mediumPayout+=child.mediumPayout;progress+=(newFlag?1:0)+child.progress;
    }
-   const n=stats.outcomes.length;const {outcomes,...metrics}=stats;list.push({...metrics,index,range,value:value/n-cost,pathRisk:pathRisk/n,completion:completion/n,progress:progress/n,nerve:3});
+   const n=stats.outcomes.length;const {outcomes,...metrics}=stats;list.push({...metrics,index,range,value:value/n-cost,pathRisk:pathRisk/n,completion:completion/n,highPayout:highPayout/n,mediumPayout:mediumPayout/n,progress:progress/n,nerve:3});
   }
-  if(stack<5&&left>=2){const child=best(pos,stack+1,left-1,g+(started?1:0),started,mask,cleared,waits);if(child.index>=0&&child.index!==4){const follow=child.index===3?child.follow:child.index;list.push({index:3,value:child.value-cost,red:0,soft:0,reward:0,high:0,pathRisk:child.pathRisk,completion:child.completion,progress:child.progress,follow,followRed:child.index===3?child.followRed:child.red,boosts:1+(child.index===3?child.boosts:0),nerve:3});}}
+  if(stack<5&&left>=2){const child=best(pos,stack+1,left-1,g+(started?1:0),started,mask,cleared,waits);if(child.index>=0&&child.index!==4){const follow=child.index===3?child.follow:child.index;list.push({index:3,value:child.value-cost,red:0,soft:0,reward:0,high:0,pathRisk:child.pathRisk,completion:child.completion,highPayout:child.highPayout,mediumPayout:child.mediumPayout,progress:child.progress,follow,followRed:child.index===3?child.followRed:child.red,boosts:1+(child.index===3?child.boosts:0),nerve:3});}}
   return list;}
  function best(pos,stack,left,g,started,mask,cleared,waits){const k=[pos,stack,left,g,started?1:0,decep?mask:0,cleared,waits].join(':');if(!memo.has(k))memo.set(k,choose(actions(pos,stack,left,g,started,mask,cleared,waits)));return memo.get(k);}
- const ordered=actions(p,m,depth,0,!s.fresh,initialMask,0n,0).sort((a,b)=>b.value-a.value||a.pathRisk-b.pathRisk||a.index-b.index),selected=choose(ordered);
+ const ordered=actions(p,m,depth,0,!s.fresh,initialMask,0n,0).sort(compare),selected=choose(ordered);
  const next=projectedBar(bar,s,1,p),nextRed=next.filter(x=>x==='fail').length;
  const meta={...s,nextRed,added:nextRed-s.count,horizon:depth,states:memo.size};
  if(selected.index<0)return stop('No sufficiently safe move in model — inspect / abandon',{choices:ordered,suspicion:meta,merit:info});
@@ -188,9 +194,7 @@ function targetForCard(card, items) {
 function scammingPayload(data,type){return String(type)==='12'||(!type&&Array.isArray(data?.DB?.crimesByType?.targets)&&data.DB.crimesByType.targets.some(t=>t&&Object.prototype.hasOwnProperty.call(tiers,methodKey(t.scamMethod))));}
 
 if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload};return;}
-const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
-const key='BFTD_ACH_settings_v1';let cfg={mode:'safe'};try{const saved=JSON.parse(localStorage.getItem(key));if(saved&&typeof saved==='object')cfg={...cfg,...saved};}catch{}
-if(!['safe','cash','decep','grift'].includes(cfg.mode))cfg.mode='safe';
+const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_124__||w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_124__=true;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
 let state={targets:[]},seq=0,highlighted=new Set(),epoch=0,interaction=Date.now(),needsRefresh=false;
 const waiting = new Set();
 const solutionCache = new Map();
@@ -270,12 +274,37 @@ if (typeof original === 'function') {
   }
  };
 }
-function style(){if(document.getElementById('ach-css'))return;const s=document.createElement('style');s.id='ach-css';s.textContent=`.response-type-button[data-ach-next="1"],.response-type-button.ach-recommend{border-radius:50%!important;outline:3px solid #28ed53!important;outline-offset:-4px!important;box-shadow:inset 0 0 0 4px #28ed53,0 0 5px rgba(40,237,83,.65)!important;}.ach-recommend:not(.response-type-button){outline:3px solid #28ed53!important;outline-offset:-3px!important;}`;(document.head||document.documentElement).append(s);}
+function style() {
+ if (document.getElementById('ach-css')) return;
+ const sheet = document.createElement('style');
+ sheet.id = 'ach-css';
+ sheet.textContent = `
+  .response-type-button[data-ach-next="1"],
+  .response-type-button.ach-recommend {
+   border-radius: 50% !important;
+  }
+  [data-ach-next="1"],
+  .ach-recommend {
+   outline: 5px solid #8bff36 !important;
+   outline-offset: -5px !important;
+   box-shadow: 0 0 0 1px #efffce,
+               0 0 0 3px #12200d,
+               0 0 0 5px #8bff36,
+               0 0 13px 6px rgba(103, 255, 54, .8),
+               0 0 24px 8px rgba(103, 255, 54, .45) !important;
+  }
+  @media (forced-colors: active) {
+   [data-ach-next="1"], .ach-recommend {
+    outline-color: Highlight !important;
+   }
+  }
+ `;
+ (document.head || document.documentElement).append(sheet);
+}
 function cleanup(){highlighted=syncHighlights(highlighted,new Set());}
-function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([cfg.mode,t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.observedMask,t.manualMask,t.calibration,t.visibleAffluent,t.manualAffluent,t.expire,validNum(t.expire)?Math.min(5,Math.floor((t.expire-Date.now()/1000)/7200)):null]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,cfg.mode));}return solutionCache.get(k);}
+function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.calibration,t.expire]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,'cash'));}return solutionCache.get(k);}
 function render(){if(!interacting()||waiting.size||needsRefresh){cleanup();return;}const r=root();if(!r){cleanup();return;}style();const next=new Set();
  for(const card of r.querySelectorAll('.crime-option')){if(!visible(card))continue;const t=targetForCard(card,state.targets);if(!t||!t.bar)continue;
- t.visibleAffluent=[...card.querySelectorAll('span,div')].some(e=>e.children.length===0&&visible(e)&&norm(e.textContent)==='affluent');
  const target=nativeAction(card,cachedAdvice(t));if(target)next.add(target);
  }highlighted=syncHighlights(highlighted,next);
 }
