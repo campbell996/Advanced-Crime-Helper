@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.5
+// @version      1.2.6
 // @description  Highlight Torn's native Scamming actions and recommended Arson fuel.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
@@ -192,6 +192,16 @@ function targetForCard(card, items) {
  const matches = items.filter(t => t.email && emails.has(norm(t.email)));
  return matches.length === 1 ? matches[0] : null;
 }
+function preservePartialTargets(data,previous){
+ const parsed=parseTargets(data,previous);if(parsed===null)return null;
+ const raw=data.DB.crimesByType.targets;
+ return parsed.map(t=>{const candidates=previous.filter(o=>o.subID!=null&&t.subID!=null&&String(o.subID)===String(t.subID)&&norm(o.email)===norm(t.email));const old=candidates.length===1?candidates[0]:null;
+ const x=raw.find(r=>r&&String(r.subID??r.id)===String(t.subID)&&norm(r.email)===norm(t.email));
+ if(!old||!x||x.new||Object.hasOwn(x,'bar')||!old.bar)return t;
+ for(const k of ['pip','turns','multiplierUsed','expire','scamMethod','temptationAttempt','sensitivityAttempt','hesitationAttempt','concernAttempt'])if(Object.hasOwn(x,k)&&x[k]!==old[k])return t;
+ return old;
+ });
+}
 function scammingPayload(data,type){return String(type)==='12'||(!type&&Array.isArray(data?.DB?.crimesByType?.targets)&&data.DB.crimesByType.targets.some(t=>t&&Object.prototype.hasOwnProperty.call(tiers,methodKey(t.scamMethod))));}
 
 // Torn Arson's native inventory labels and job requirements. The guide's counts are starter estimates.
@@ -250,11 +260,65 @@ function chooseArsonFuel(fuels, {requirements = [], stage, igniteReady, areas} =
  return {fuel, starterTotal};
 }
 
-if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload,parseArsonFuel,chooseArsonFuel};return;}
-const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_125__||w.__BFTD_ACH_124__||w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_125__=true;w.__BFTD_ACH_124__=true;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
+// Advisory ranking of native game inventory; no real-world fire model.
+const materialAliases = {'saltpetre':'potassium nitrate','magnesium':'magnesium shavings','oxygen':'oxygen tank','methane':'methane tank','hydrogen':'hydrogen tank','molotov':'molotov cocktail','fire blanket':'blanket'};
+const igniters=['windproof lighter','lighter','molotov cocktail','flamethrower'];
+const dampeners=['fire extinguisher','sand','blanket'];
+function parseArsonMaterial(label){
+ const m=norm(label).match(/^(.+?)\s+(\d+(?:[, ]\d{3})*)\s+owned(?:[ ,]+(recommended|requested))?$/);
+ if(!m)return null;
+ const key=materialAliases[m[1]]||m[1], owned=Number(m[2].replace(/[, ]/g,''));
+ if(!Number.isSafeInteger(owned))return null;
+ const kind=arsonFuels[key]?.[1]||(igniters.includes(key)?'igniter':dampeners.includes(key)?'damper':null);
+ return kind?{key,kind,owned,flag:m[3]}:null;
+}
+function rankArson(items,job={}){
+ const fuels=items.filter(x=>arsonFuels[x.key]);
+ const available=items.filter(x=>x.owned>0&&!x.locked&&!x.disabled);
+ const conditions=(job.requirements||[]).map(norm);
+ const cap=conditions.some(x=>/maximum damage|damage range|less than|under \d/.test(x));
+ const capped=cap||Number.isFinite(job.damageCap);
+ const low=conditions.some(x=>/insurance claim|accidental cause/.test(x));
+ const high=conditions.some(x=>/highly suspicious|high.suspicion/.test(x));
+ const visibility=conditions.some(x=>/high.visibility/.test(x));
+ const total=conditions.some(x=>/total destruction/.test(x));
+ const categories=conditions.filter(x=>/accelerant/.test(x)).map(x=>/\bliquids?\b/.test(x)?'liquid':/\bsolids?\b/.test(x)?'solid':/\b(?:gaseous|gases|gas)\b/.test(x)?'gas':null);
+ const eligible=x=>categories.every(c=>c?x.kind===c:!!x.flag);
+ const order=low?(job.stage==='stoke'?['oxygen tank','methane tank','potassium nitrate','kerosene']:['kerosene','methane tank','hydrogen tank','oxygen tank','potassium nitrate']):visibility?['diesel','magnesium shavings']:high?(job.stage==='stoke'?['magnesium shavings','gasoline']:['gasoline','magnesium shavings']):job.stage==='stoke'?['oxygen tank','potassium nitrate','diesel','hydrogen tank','methane tank','kerosene']:['gasoline','diesel','kerosene','potassium nitrate','magnesium shavings','thermite','oxygen tank','methane tank','hydrogen tank'];
+ const score=x=>!eligible(x)?-100:x.flag==='requested'?100:x.flag==='recommended'?90:order.includes(x.key)?60-order.indexOf(x.key)*7:0;
+ const marks=new Map();
+ const sorted=available.filter(x=>arsonFuels[x.key]&&eligible(x)).sort((a,b)=>score(b)-score(a));
+ const best=sorted[0];
+ const placements=job.placements||{};
+ const confirmed=Object.entries(placements).filter(([k,v])=>arsonFuels[k]&&Number.isSafeInteger(v)&&v>0);
+ const count=confirmed.reduce((a,[,v])=>a+v,0);
+ const starter=job.stage==='place'&&!capped&&conditions.every(x=>/total destruction|high.visibility|highly suspicious|high.suspicion|insurance claim|accidental cause|accelerant/.test(x))?(total?(Number.isInteger(job.areas)&&job.areas>0?Math.min(5,job.areas+1):null):1):null;
+ const ready=job.stage==='place'&&job.igniteReady&&(starter===null?job.fuelReady===true&&count>0:count>=starter);
+ const damp=job.stage==='stoke'&&Number.isFinite(job.damageCap)&&Number.isFinite(job.projectedDamage)&&job.projectedDamage>=job.damageCap&&job.fireActive!==false;
+ if(!job.stage||low&&high)return {marks,starter,count,ready:false};
+ if(damp){const d=dampeners.map(k=>available.find(x=>x.key===k)).find(Boolean);if(d)marks.set(d.key,'green');return {marks,starter,count,ready:false,damp:true};}
+ if(ready){for(const [k] of confirmed)marks.set(k,'red');const i=igniters.map(k=>available.find(x=>x.key===k)).find(Boolean);if(i)marks.set(i.key,'green');return {marks,starter,count,ready};}
+ if(job.stage==='stoke'&&capped)return {marks,starter,count,ready:false};
+ if(job.stage==='place'&&job.igniteReady&&(count===0||starter===null)){const i=igniters.map(k=>available.find(x=>x.key===k)).find(Boolean);if(i)marks.set(i.key,'green');return {marks,starter,count,ready:false};}
+ for(const f of fuels){if(f.key===best?.key)marks.set(f.key,'green');else marks.set(f.key,eligible(f)&&score(f)>=39?'yellow':'orange');}
+ return {marks,starter,count,ready:false};
+}
+function parseArsonTargets(data){const raw=data?.DB?.crimesByType?.targets;if(!Array.isArray(raw))return null;return raw.filter(t=>typeof t?.title==='string'&&typeof t?.story==='string').slice(0,200);}
+function arsonTargetForJob(job,targets){const lines=String(job.innerText??job.textContent??'').split(/\n/).map(norm);const matches=targets.filter(t=>lines.includes(norm(t.title))&&lines.includes(norm(t.story)));return matches.length===1?matches[0]:null;}
+function arsonConfirmed(target){
+ const placements={};
+ // Only explicit authoritative placement counts, never clicks or stock differences.
+ const raw=target?.placedMaterials??target?.placements;
+ if(raw&&typeof raw==='object'&&!Array.isArray(raw))for(const [name,n] of Object.entries(raw)){const k=materialAliases[norm(name)]||norm(name);if(arsonFuels[k]&&Number.isSafeInteger(n)&&n>=0)placements[k]=n;}
+ const samples=Array.isArray(target?.flamesPrefetch)?target.flamesPrefetch.filter(x=>validNum(x?.time)&&validNum(x?.damage)&&x.damage>=0&&x.damage<=100):[];
+ return {placements,fuelReady:target?.fuelReady===true,projectedDamage:samples.length?Math.max(...samples.map(x=>x.damage)):null,fireActive:samples.length?!samples[0].stopped:undefined};
+}
+function syncArson(previous,next){for(const e of previous.keys())if(!next.has(e))e.removeAttribute('data-ach-arson');for(const [e,c] of next)if(e.getAttribute('data-ach-arson')!==c)e.setAttribute('data-ach-arson',c);return next;}
+if(typeof module==='object'&&module.exports){module.exports={solve,ranges,morale,remaining,requestInfo,destination,suspicion,forecastGrowth,projectedBar,landingStats,methodKey,eventMask,observeTarget,griftEligible,meritInfo,clearZone,concernScenarios,sameTarget,nativeAction,syncHighlights,parseTargets,targetForCard,scammingPayload,preservePartialTargets,parseArsonFuel,chooseArsonFuel,parseArsonMaterial,rankArson,parseArsonTargets,arsonTargetForJob,arsonConfirmed,syncArson};return;}
+const w=typeof unsafeWindow!=='undefined'?unsafeWindow:window;if(w.__BFTD_ACH_126__||w.__BFTD_ACH_125__||w.__BFTD_ACH_124__||w.__BFTD_ACH_123__||w.__BFTD_ACH_122__||w.__BFTD_ACH_121__||w.__BFTD_ACH_120__||w.__BFTD_ACH_110__||w.__BFTD_ACH_100__)return;w.__BFTD_ACH_126__=true;w.__BFTD_ACH_125__=true;w.__BFTD_ACH_124__=true;w.__BFTD_ACH_123__=true;w.__BFTD_ACH_122__=true;w.__BFTD_ACH_121__=true;w.__BFTD_ACH_120__=true;w.__BFTD_ACH_110__=true;
 let state={targets:[]},seq=0,highlighted=new Map(),epoch=0,interaction=Date.now(),needsRefresh=false;
 let windowFocused;
-let arsonNotes = new Map();
+let arsonMarks = new Map(), arsonTargets = [];
 const interactionWindow = 60000;
 const waiting = new Set();
 const focusWaiters = new Set();
@@ -285,19 +349,17 @@ function releaseFocusWaiters() {
 function updateTargets(n, targets) {
  // A confirmed Scamming response supersedes older requests even if they settle later.
  for (const older of waiting) if (older <= n) waiting.delete(older);
- needsRefresh = targets === null;
- if (targets !== null) state.targets = targets;
+ if (targets !== null) { needsRefresh = false; state.targets = targets; }
 }
 const original = w.fetch;
 if (typeof original === 'function') {
  w.fetch = function (...args) {
   const [input, init] = args;
   const info = requestInfo(input, init, location.href);
-  if (!info || (info.type && info.type !== '12') || !onCrimes() || arsonHash()) return Reflect.apply(original, this, args);
+  if (!info || (location.hash&&!scammingHash()&&!arsonHash()) || (info.type && !['12','13'].includes(info.type)) || !onCrimes() || (info.type && info.type !== (arsonHash()?'13':'12'))) return Reflect.apply(original, this, args);
   const n = ++seq;
   if (!interacting() && !awaitingFocus()) {
-   updateTargets(n, null);
-   cleanup();
+   if (!active()) { needsRefresh = true; arsonTargets=[]; cleanup(); }
    return Reflect.apply(original, this, args);
   }
 
@@ -305,7 +367,7 @@ if (typeof original === 'function') {
   if (!info.type && init?.body == null && input?.body && typeof input.clone === 'function') {
    try { bodyCopy = input.clone(); } catch {}
   }
-  const requestEpoch = epoch;
+  const requestEpoch = epoch, routeType = arsonHash()?'13':'12';
   const pending = () => epoch === requestEpoch && waiting.has(n);
   const stillCurrent = () => pending() && interacting();
   waiting.add(n);
@@ -321,23 +383,22 @@ if (typeof original === 'function') {
     if (!active()) await waitForFocus();
     if (!stillCurrent()) return;
     const type = info.type || (bodyCopy ? await requestType(bodyCopy) : null);
-    if (!stillCurrent() || (type && type !== '12')) return;
+    if (!stillCurrent() || (type && type !== routeType)) return;
     if (!copy) {
-     updateTargets(n, null);
+     if(routeType==='12') { needsRefresh=true; } else arsonTargets=[];
      return;
     }
     const data = await copy.json();
     if (!stillCurrent()) return;
-    const targets = scammingPayload(data, type) ? parseTargets(data, state.targets) : null;
-    updateTargets(n, targets);
+    if(routeType==='13'){const targets=(type==='13'||data?.DB?.crimesByType?.targets?.some?.(t=>t?.title&&t?.story&&('flamesPrefetch' in t||'placedMaterials' in t||'placements' in t)))?parseArsonTargets(data):null;if(targets!==null){arsonTargets=targets;for(const older of waiting)if(older<=n)waiting.delete(older);}} else {const targets = scammingPayload(data, type) ? preservePartialTargets(data, state.targets) : null; if(targets!==null)updateTargets(n,targets);}
    } catch {
-    if (stillCurrent()) updateTargets(n, null);
+    if(stillCurrent()){if(routeType==='12')needsRefresh=true;else arsonTargets=[];}
    } finally {
     for (const branch of [copy, bodyCopy]) {
      if (branch?.body && !branch.bodyUsed) void branch.body.cancel().catch(() => {});
     }
     if (epoch === requestEpoch) {
-     if (waiting.delete(n) && !interacting()) needsRefresh = true;
+     waiting.delete(n);
      schedule();
     }
    }
@@ -373,21 +434,11 @@ function style() {
                0 0 13px 6px rgba(103, 255, 54, .8),
                0 0 24px 8px rgba(103, 255, 54, .45) !important;
   }
-  .ach-fuel-note {
-   display: block;
-   width: fit-content;
-   max-width: 100%;
-   box-sizing: border-box;
-   margin: 6px 0;
-   padding: 4px 8px;
-   border: 1px solid #8bff36;
-   border-radius: 4px;
-   background: #17220f;
-   color: #f1ffdb;
-   font-size: 12px;
-   line-height: 1.35;
-   font-weight: 600;
-  }
+  [data-ach-arson] {outline: 3px solid var(--ach-arson-color) !important;outline-offset:-3px !important;box-shadow: inset 0 0 0 1px #161616, 0 0 5px var(--ach-arson-color) !important;border-radius:5px !important;}
+  [data-ach-arson="green"] {--ach-arson-color:#25e65b;}
+  [data-ach-arson="yellow"] {--ach-arson-color:#ffe22e;}
+  [data-ach-arson="orange"] {--ach-arson-color:#ff8a32;}
+  [data-ach-arson="red"] {--ach-arson-color:#ff4141;}
   @media (forced-colors: active) {
    [data-ach-next="1"], .ach-recommend {
     outline-color: Highlight !important;
@@ -396,10 +447,7 @@ function style() {
  `;
  (document.head || document.documentElement).append(sheet);
 }
-function clearArsonNotes() {
- for (const note of arsonNotes.values()) note.remove();
- arsonNotes.clear();
-}
+function clearArsonNotes(){arsonMarks=syncArson(arsonMarks,new Map());}
 function cleanup(){highlighted=syncHighlights(highlighted,new Map());clearArsonNotes();}
 function arsonJobInfo(job) {
  const requirements = [...job.querySelectorAll('[role=img][class*="requestIcon___"][aria-label]')]
@@ -410,7 +458,7 @@ function arsonJobInfo(job) {
  let igniteReady = false;
  for (const button of actions) {
   for (const label of actionLabel(button)) {
-   const name = label.match(/^(place|stoke|ignite)(?: (?:fuel|fire))?(?:\s*\d+(?:\s+nerve)?)?$/)?.[1];
+   const name = label.match(/^(place|stoke|ignite|dampen)(?: (?:fuel|fire))?(?:\s*\d+(?:\s+nerve)?)?$/)?.[1];
    if (name) names.add(name);
    if (name === 'ignite' && usable(button)) igniteReady = true;
   }
@@ -418,38 +466,38 @@ function arsonJobInfo(job) {
  const stage = names.has('place') === names.has('stoke') ? null : names.has('place') ? 'place' : 'stoke';
  const areaLabels = [...job.querySelectorAll('[aria-label],[title]')].filter(visible).flatMap(node => [node.getAttribute('aria-label'), node.getAttribute('title')]);
  const areas = areaLabels.map(label => norm(label).match(/^(\d+)\s+(?:fire\s+)?areas?$/)?.[1]).find(Boolean);
- return {requirements, stage, igniteReady, areas:areas ? Number(areas) : null};
-}
-function renderArson(board) {
- const next = new Map();
- const notes = new Map();
- for (const selector of board.querySelectorAll('[class*="itemSelector___"]')) {
-  if (!visible(selector)) continue;
-  const job = selector.closest('.crime-option, [class*="crimeOptionWrapper___"]') || selector.closest('.crime-option-sections, [class*="sections___"]');
-  if (!job) continue;
-  const fuels = [...selector.querySelectorAll('[class*="itemCellWrap___"] button')].filter(usable).flatMap(button => {
-   const fuel = parseArsonFuel(button.getAttribute('aria-label'));
-   return fuel ? [{...fuel, button}] : [];
-  });
-  if (!fuels.length) continue;
-  const jobInfo = arsonJobInfo(job);
-  const advice = chooseArsonFuel(fuels, jobInfo);
-  if (!advice) continue;
-  style();
-  const {fuel, starterTotal} = advice;
-  const text = starterTotal === null ? `${jobInfo.stage === 'stoke' ? 'If stoking' : 'Fuel pick'} · ${fuel.name}` : starterTotal === 1
-   ? `Starter · ${fuel.name} ×1`
-   : `Starter estimate · ${fuel.name} ×${starterTotal} total${fuel.owned < starterTotal ? ` · ${fuel.owned} owned` : ''}`;
-  const note = arsonNotes.get(selector) || document.createElement('output');
-  if (note.className !== 'ach-fuel-note') note.className = 'ach-fuel-note';
-  if (note.textContent !== text) note.textContent = text;
-  if (note.previousElementSibling !== selector) selector.after(note);
-  notes.set(selector, note);
-  next.set(fuel.button, null);
+ const target=arsonTargetForJob(job,arsonTargets);
+ const confirmed=arsonConfirmed(target);
+ for(const node of job.querySelectorAll('[aria-label],[title]'))if(visible(node))for(const text of [node.getAttribute('aria-label'),node.getAttribute('title')]){
+  const m=norm(text).match(/^(.+?)\s*[×x]\s*(\d+)\s+placed$|^(\d+)\s+(.+?)\s+placed$/);
+  if(m){const name=norm(m[1]||m[4]),k=materialAliases[name]||name,n=Number(m[2]||m[3]);if(arsonFuels[k]&&Number.isSafeInteger(n))confirmed.placements[k]=n;}
  }
- for (const [selector,note] of arsonNotes) if (!notes.has(selector)) note.remove();
- arsonNotes = notes;
- highlighted = syncHighlights(highlighted, next);
+ const limits=requirements.map(x=>x.match(/(?:less than|under|maximum(?: damage)?|at most)\s*(\d+(?:\.\d+)?)\s*%|(?:damage range|between)\s*\d+\s*%?\s*(?:-|–|and|to)\s*(\d+)\s*%/)).filter(Boolean).map(m=>Number(m[1]||m[2]));
+ return {requirements,stage,igniteReady,areas:areas?Number(areas):null,...confirmed,damageCap:limits.length?Math.min(...limits):null};
+}
+function renderArson(board){
+ highlighted=syncHighlights(highlighted,new Map());
+ const next=new Map();
+ for(const selector of board.querySelectorAll('[class*="itemSelector___"]')){
+  if(!visible(selector))continue;
+  const job=selector.closest('.crime-option, [class*="crimeOptionWrapper___"]')||selector.closest('.crime-option-sections, [class*="sections___"]');
+  if(!job)continue;
+  const materials=[...selector.querySelectorAll('[class*="itemCellWrap___"] button')].filter(visible).flatMap(button=>{const m=parseArsonMaterial(button.getAttribute('aria-label'));return m?[{...m,button,disabled:!usable(button)}]:[];});
+  // Resolve locked cells only when all three cells in a named category can be mapped unambiguously.
+  for(const group of selector.querySelectorAll('div,section')){
+   const heading=[...group.children].find(x=>/^(liquids|solids|gases)$/.test(norm(x.textContent)));
+   if(!heading)continue;
+   const kind={liquids:'liquid',solids:'solid',gases:'gas'}[norm(heading.textContent)];
+   const keys=Object.keys(arsonFuels).filter(k=>arsonFuels[k][1]===kind);
+   const buttons=[...group.querySelectorAll('[class*="itemCellWrap___"] button')];
+   if(buttons.length!==3||buttons.some((b,i)=>{const m=parseArsonMaterial(b.getAttribute('aria-label'));return m?m.key!==keys[i]:!/locked/i.test(b.getAttribute('aria-label')||'');}))continue;
+   buttons.forEach((button,i)=>{if(visible(button)&&!materials.some(m=>m.button===button))materials.push({key:keys[i],kind,owned:0,locked:true,button});});
+  }
+  const advice=rankArson(materials,arsonJobInfo(job));
+  for(const m of materials){const color=advice.marks.get(m.key);if(color)next.set(m.button,color);}
+  if(advice.ready)for(const b of job.querySelectorAll('button,[role=button]')){if(!visible(b)||selector.contains(b))continue;const label=norm(b.getAttribute('aria-label')||b.getAttribute('title'));const raw=label.match(/^(?:selected (?:fuel|material):? |change (?:fuel|material):? )(.+)$/)?.[1];const key=materialAliases[raw]||raw;if(advice.marks.get(key)==='red')next.set(b,'red');}
+ }
+ if(next.size)style();arsonMarks=syncArson(arsonMarks,next);
 }
 function cachedAdvice(t){if(validNum(t.expire)&&t.expire>0&&t.expire<=Date.now()/1000)return {label:'Target expired — refresh manually',index:-1,choices:[]};const k=JSON.stringify([t.scamMethod,t.pip,t.bar,t.multiplierUsed,t.turns,t.temptationAttempt,t.sensitivityAttempt,t.hesitationAttempt,t.concernAttempt,t.calibration,t.expire]);if(!solutionCache.has(k)){if(solutionCache.size>=300)solutionCache.delete(solutionCache.keys().next().value);solutionCache.set(k,solve(t,'cash'));}return solutionCache.get(k);}
 function render() {
@@ -465,8 +513,9 @@ function render() {
   if (!visible(card)) continue;
   const target = targetForCard(card, state.targets);
   if (!target?.bar) continue;
-  const keepWhileBusy = button => waiting.size > 0 && highlighted.get(button) === target;
-  const button = nativeAction(card, cachedAdvice(target), keepWhileBusy);
+  const keepWhileBusy = button => {const old=highlighted.get(button);return old===target || (old&&sameTarget(old,target)&&old.pip===target.pip&&old.turns===target.turns&&JSON.stringify(old.bar)===JSON.stringify(target.bar));};
+  const advice=cachedAdvice(target);
+  const button = nativeAction(card, advice, button=>keepWhileBusy(button)||(Number.isInteger(advice.index)&&advice.index>=0&&advice.index<5&&!!target.bar));
   if (button) next.set(button, target);
  }
  highlighted = syncHighlights(highlighted, next);
@@ -487,11 +536,12 @@ function resetRoute() {
  invalidateRequests();
  needsRefresh = false;
  state.targets = [];
+ arsonTargets = [];
  solutionCache.clear();
  cleanup();
 }
 function suspend() {
- if (waiting.size) needsRefresh = true;
+ if (waiting.size) {needsRefresh = true; arsonTargets=[];}
  invalidateRequests();
  interaction = 0;
  cleanup();
@@ -502,9 +552,12 @@ function resume() {
  releaseFocusWaiters();
  schedule();
 }
+let lastRoute=arsonHash()?'arson':scammingHash()||!location.hash?'scamming':'other';
 function changeRoute() {
- if (!onCrimes() || !scammingHash()) resetRoute();
- else if (active()) interaction = Date.now();
+ const route=arsonHash()?'arson':scammingHash()||!location.hash?'scamming':'other';
+ if(!onCrimes()||route!==lastRoute)resetRoute();
+ lastRoute=route;
+ if(active())interaction=Date.now();
  schedule();
 }
 for (const type of ['pointerdown','touchstart','keydown','click','wheel']) {
@@ -521,7 +574,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 const observer = new MutationObserver(schedule);
-observer.observe(document, {childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','aria-label','title','hidden','inert','open','data-ach-next']});
+observer.observe(document, {childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','disabled','aria-disabled','aria-hidden','aria-label','title','hidden','inert','open','data-ach-next','data-ach-arson']});
 setInterval(() => {
  if (!highlighted.size) return;
  if (!active()) cleanup();
