@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Advanced Crime Helper (ACH)
 // @namespace    BFTD.AdvancedCrimeHelper
-// @version      1.2.35
+// @version      1.2.36
 // @description  Highlight Torn's native Scamming actions, Arson materials and Pickpocketing targets.
 // @match        https://www.torn.com/loader.php*
 // @match        https://www.torn.com/page.php*
@@ -30,7 +30,7 @@ const achPage=achBrowser?(typeof unsafeWindow!=='undefined'?unsafeWindow:window)
 if(achBrowser){
  const guard='__BFTD_ACH_1211__';
  if(achPage[guard]||Object.keys(achPage).some(key=>/^__BFTD_ACH_\d+__$/.test(key)&&achPage[key]===true)){
-  console.warn('[ACH 1.2.35] Another ACH instance is active; disable old copies and reload.');
+  console.warn('[ACH 1.2.36] Another ACH instance is active; disable old copies and reload.');
   return;
  }
  achPage[guard]=true;
@@ -275,7 +275,8 @@ function scamControlIndexes(element){
  return new Set(normalized.map(label => scamMoveLabels.get(label)).filter(index => index !== undefined));
 }
 function scamOpensResponses(button){
- return actionLabel(button).some(label=>/^(?:\?|(?:open|select|choose|change) (?:a )?responses?|response options)$/.test(label));
+ return actionLabel(button).some(label=>/^(?:\?|(?:open|select|choose|change) (?:a )?responses?|response options)$/.test(label))||
+  !!button.querySelector?.('use[href="#question"],use[href="#question-mark"],[data-icon="question-mark"]');
 }
 function compactControlGroup(panel,owned=false){
  const selectors=owned?[scamChoiceControls]:[scamChoiceControls,scamControls,'[class*="responseIcon"],[class*="responseOption"],[class*="responseType"]'];
@@ -766,6 +767,7 @@ function captureLayoutReport(route,nodes,details){
 
 let state={targets:[]},seq=0,highlighted=new Map(),scamBadges=new Map(),epoch=0,interaction=Date.now(),needsRefresh=false;
 let scamChoiceOwners=new Map();
+let scamRing=null;
 const scamSelections=new Map();
 let windowFocused;
 let scamMobileOpener=null;
@@ -968,6 +970,16 @@ function style() {
                0 0 13px 6px rgba(103, 255, 54, .8),
                0 0 24px 8px rgba(103, 255, 54, .45) !important;
   }
+  #ach-pda-ring {
+   position: fixed !important;
+   z-index: 2147483647 !important;
+   pointer-events: none !important;
+   box-sizing: border-box !important;
+   border: 3px solid #8bff36 !important;
+   border-radius: 50% !important;
+   box-shadow: inset 0 0 0 1px #172606, 0 0 6px #8bff36 !important;
+   background: transparent !important;
+  }
   [data-ach-scam-option]::before {
    content: attr(data-ach-scam-option);
    display: inline-block;
@@ -1007,7 +1019,7 @@ function updateScamBadges(next){
  for(const [node,choice] of next)if(node.getAttribute(scamBadgeAttr)!==choice)node.setAttribute(scamBadgeAttr,choice);
  scamBadges=next;
 }
-function cleanup(){highlighted=syncHighlights(highlighted,new Map());scamChoiceOwners.clear();updateScamBadges(new Map());clearArsonNotes();}
+function cleanup(){highlighted=syncHighlights(highlighted,new Map());scamChoiceOwners.clear();updateScamBadges(new Map());paintScamRing(null);clearArsonNotes();}
 const arsonRequirementLabel=/^(?:(?:job )?(?:requirements?|objectives?)\s*:\s*)?(?:insurance claim|insurance requirement|accidental cause|high(?:ly)? suspicious|high suspicion|suspicious fire|high visibility|total destruction|plant evidence|specific (?:accelerant|fuel)|(?:gaseous|gas|liquid|solid) (?:accelerant|fuel)|damage range|minimum damage|maximum damage|(?:less|more) than|at (?:least|most)|between \d)(?:\s|:|$)/;
 function arsonControlActions(button){
  const names=new Set(actionLabel(button).map(arsonActionName).filter(Boolean));
@@ -1531,6 +1543,73 @@ function scamTapIdentity(card){
  const emails=new Set(String(card.innerText??card.textContent??'').toLowerCase().match(/[a-z0-9.!#$%&'*+/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/g)||[]);
  return {id:/^\d+$/.test(id||'')?id:null,email:emails.size===1?[...emails][0]:null};
 }
+function scamPopupDistance(group,anchor){
+ const box=group.getBoundingClientRect(),control=anchor.getBoundingClientRect();
+ const x=control.left+control.width/2;
+ if(box.width<88||box.width>Math.min(window.innerWidth,460)||box.height<15||box.height>96||
+    control.width<12||control.height<12||control.width>control.height*1.55||x<box.left-10||x>box.right+10)return null;
+ // The toolbar sits just above (or below) the question button, even when the
+ // result text makes the enclosing crime card extend far beyond the button.
+ const gap=box.top+box.height/2<control.top+control.height/2?control.top-box.bottom:box.top-control.bottom;
+ return gap>=-Math.min(12,control.height*.4)&&gap<=Math.max(22,control.height*.8)?Math.abs(gap):null;
+}
+function renderedScamControl(button){
+ const rect=button.getBoundingClientRect();
+ const x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+ const hit=document.elementFromPoint(x,y);
+ return !!hit&&(button===hit||button.contains(hit));
+}
+function findUnlabelledScamPanel(board){
+ const opener=scamMobileOpener;
+ const nativeTriggers=[...board.querySelectorAll(scamControls)].filter(e=>visible(e)&&scamOpensResponses(e));
+ const triggers=[...new Set([...(opener?.control?.isConnected?[opener.control]:[]),...nativeTriggers])];
+ const anchors=triggers.flatMap(control=>{
+  const card=control.closest(scamRows);
+  if(!card||control.getAttribute('aria-expanded')==='false'||!renderedScamControl(control))return [];
+  const target=targetForCard(card,state.targets);
+  return target?.bar?[{control,card,target}]:[];
+ });
+ if(!anchors.length)return null;
+ const groups=new Map(),seen=new Set();
+ for(const button of document.querySelectorAll(scamControls)){
+  if(!visible(button)||scamOpensResponses(button))continue;
+  const rect=button.getBoundingClientRect();
+  if(!anchors.some(({control})=>{const at=control.getBoundingClientRect();return Math.abs(rect.top-at.top)<=130&&Math.abs(rect.left-at.left)<=330;}))continue;
+  for(let panel=button.parentElement,depth=0;panel&&depth<5&&!seen.has(panel)&&panel!==document.body;panel=panel.parentElement,depth++){
+   seen.add(panel);
+   if(!anchors.some(({control})=>!panel.contains(control)&&scamPopupDistance(panel,control)!==null))continue;
+   const choices=compactControlGroup(panel);
+   if(choices.length!==5||!choices.every(renderedScamControl))continue;
+   const boxes=choices.map(e=>e.getBoundingClientRect()),widths=boxes.map(box=>box.width);
+   const gaps=boxes.slice(1).map((box,i)=>box.left-boxes[i].right);
+   if(boxes.some(box=>box.width<16||box.width>72||box.width/box.height<.72||box.width/box.height>1.38)||
+      Math.max(...widths)-Math.min(...widths)>8||gaps.some(gap=>gap<-2||gap>Math.max(...widths)*.65))continue;
+   const owner=panel.closest(scamRows);
+   const ownerTarget=owner?targetForCard(owner,state.targets):null;
+   const candidates=anchors.flatMap(anchor=>{
+    if(panel.contains(anchor.control)||ownerTarget&&ownerTarget!==anchor.target)return [];
+    const distance=scamPopupDistance(panel,anchor.control);
+    return distance===null?[]:[{...anchor,distance}];
+   }).sort((a,b)=>a.distance-b.distance);
+   if(candidates[0]&&(!candidates[1]||candidates[1].distance-candidates[0].distance>8))groups.set(panel,candidates[0]);
+  }
+ }
+ const innermost=[...groups].filter(([panel])=>![...groups.keys()].some(other=>panel!==other&&panel.contains(other)));
+ if(innermost.length!==1)return null;
+ const [panel,{card,control,target}]=innermost[0];
+ scamMobileOpener={card,control,panel,subject:{email:norm(target.email),id:target.subID==null?null:String(target.subID)},before:new Map(),time:Date.now(),eventType:'layout'};
+ return panel;
+}
+function paintScamRing(button){
+ if(!button){scamRing?.remove();return;}
+ if(!scamRing){scamRing=document.createElement('i');scamRing.id='ach-pda-ring';scamRing.setAttribute('aria-hidden','true');}
+ if(!scamRing.isConnected)document.documentElement.append(scamRing);
+ const rect=button.getBoundingClientRect();
+ for(const [key,value] of Object.entries({left:rect.left,top:rect.top,width:rect.width,height:rect.height})){
+  const pixels=`${Math.round(value*10)/10}px`;
+  if(scamRing.style[key]!==pixels)scamRing.style[key]=pixels;
+ }
+}
 function findCompactScamPanel(){
  const opener=scamMobileOpener;
  if(!opener||!visible(opener.card))return null;
@@ -1631,6 +1710,7 @@ function captureScamOpener(e){
  if(scamMobileOpener?.panel?.contains(e.target))return;
  const card=e.target?.closest?.(scamRows);
  const node=e.target?.closest?.('button,[role=button],[class*=response],[class*=Response]')||e.target;
+ if(e.type==='click'&&scamMobileOpener&&scamMobileOpener.eventType!=='layout'&&Date.now()-scamMobileOpener.time<750&&!card)return;
  if(!card||!node||!card.contains(node)){scamMobileOpener=null;return;}
  // Capture before the native touch handler opens the popup. Do not overwrite
  // that snapshot when a subsequent synthetic click follows the same touch.
@@ -1674,13 +1754,13 @@ function render() {
  if (!active()) return;
  if (arsonHash()) { try {renderArson([...document.querySelectorAll('.arson-root, [class*="arsonRoot_"]')].find(visible) || document);} catch(error){arsonError=String(error?.message||error); } return; }
  clearArsonNotes();
- const compactPanel=scammingHash()?findCompactScamPanel():null;
  if (needsRefresh || !state.targets.length || responseRoute()!=='12') { if(scammingHash())captureScamLayout();cleanup(); return; }
  const board = root() || (scammingHash()?document:null);
  if (!board) { cleanup(); return; }
  style();
  const next = new Map(),badges=new Map(),owners=new Map();
  const showBadges=achPdaForeground()===true||window.innerWidth<=784;
+ const compactPanel=scammingHash()?(findCompactScamPanel()||(showBadges?findUnlabelledScamPanel(board):null)):null;
  const boardEmails=new Set(state.targets.map(target=>norm(target.email)));
  for(const email of scamSelections.keys())if(!boardEmails.has(email))scamSelections.delete(email);
  counters.matchedRows=0;
@@ -1709,6 +1789,12 @@ function render() {
  }
  highlighted = syncHighlights(highlighted, next);
  scamChoiceOwners=owners;
+ const displayed=showBadges&&[...next.keys()].filter(renderedScamControl);
+ const focusedChoice=displayed&&(displayed.find(button=>compactPanel?.contains(button))||displayed.find(button=>{
+  const target=next.get(button);
+  return !owners.has(button)||scamSelections.get(norm(target.email))?.opener===button;
+ })||(displayed.length===1?displayed[0]:null));
+ paintScamRing(focusedChoice);
  const targetsWithRings=new Set(next.values());
  updateScamBadges(new Map([...badges].filter(([,badge])=>!targetsWithRings.has(badge.target)).map(([node,badge])=>[node,badge.choice])));
  if(scammingHash())captureScamLayout();
@@ -1741,6 +1827,7 @@ function resetRoute() {
 }
 function suspend() {
  scamMobileOpener=null;
+ paintScamRing(null);
  arsonMobileOpener=null;
  if(arsonHash())arsonPendingPlace=null;
  if (waiting.size) {if(arsonHash()){arsonTargets=[];arsonStock.clear();}else needsRefresh=true;}
@@ -1785,6 +1872,8 @@ window.addEventListener('pageshow',()=>{if(achActive())resume();});
 document.addEventListener('freeze',()=>{windowFocused=false;suspend();});
 document.addEventListener('resume',resume);
 window.addEventListener('resize', schedule);
+window.addEventListener('scroll',()=>{if(scammingHash()&&scamRing?.isConnected)schedule();},{capture:true,passive:true});
+window.visualViewport?.addEventListener('resize',schedule);
 window.addEventListener('hashchange', changeRoute);
 window.addEventListener('popstate', changeRoute);
 document.addEventListener('visibilitychange', () => {
@@ -1819,10 +1908,10 @@ w.ACH_LAYOUT_REPORT=()=>{
  if(route==='scamming'&&diagnostics.foreground)diagnostics.numberedScamAdvice=scamBadges.size;
  return {diagnostics,layout:mobileLayoutReports.get(route)||null,recentLayouts:Object.fromEntries(mobileLayoutReports)};
 };
-w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.35',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),touchActive:achTouchActive(),nativePdaForeground:achPdaForeground(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,scamCompactPopup:!!scamMobileOpener?.panel?.isConnected,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&achOwn(tiers,methodKey(t.scamMethod))).length};};
+w.ACH_DIAGNOSTICS=()=>{const foreground=active();const result={version:'1.2.36',foreground,visible:document.visibilityState==='visible',crimesRoute:onCrimes(),focused:document.hasFocus(),touchActive:achTouchActive(),nativePdaForeground:achPdaForeground(),fetchHook:w.fetch===installedFetch,css:!!document.getElementById('ach-css'),counters:{...counters},runtimeError,arsonError:arsonError?'Arson render error':null};if(!foreground)return result;const menus=arsonHash()?inventoryMenus():[];return {...result,route:arsonHash()?'arson':scammingHash()||root()?'scamming':'other',scammingRows:root()?.querySelectorAll('.crime-option').length||0,responseButtons:root()?.querySelectorAll('.response-type-button').length||0,scammingMarks:highlighted.size,scamCompactPopup:!!scamMobileOpener?.panel?.isConnected,confirmedBoards:state.targets.filter(t=>goodBoard(t.bar)).length,needsRefresh,arsonHeadings:arsonHash()?inventoryHeadings(document).length:0,arsonMenus:menus.length,arsonMaterials:menus.map(m=>arsonInventory(m).materials.length),arsonMarks:arsonMarks.size,arsonTrackedPlacements:[...arsonPlacementLedger.values()].reduce((n,x)=>n+Object.values(x).reduce((a,b)=>a+b,0),0),arsonSelectedJobs:[...arsonSelectionCache.values()].filter(x=>x.selected).length,arsonThresholds:[...arsonSelectionCache.values()].filter(x=>x.selected&&x.lastAdvice).map(x=>x.lastAdvice),arsonColors:[...arsonMarks.values()].reduce((a,c)=>(a[c]=(a[c]||0)+1,a),{}),scamSolverEligible:state.targets.filter(t=>goodBoard(t.bar)&&Number.isInteger(t.pip)&&achOwn(tiers,methodKey(t.scamMethod))).length};};
 // A trusted hotkey captures structural counts while the game, not DevTools, has focus.
 document.addEventListener('keydown',e=>{if(e.isTrusted&&e.altKey&&e.shiftKey&&e.code==='KeyD'&&active()){try{const report=w.ACH_DIAGNOSTICS();console.info('[ACH diagnostic] '+JSON.stringify(report));}catch{console.info('[ACH diagnostic] Failed to inspect active layout');}}},true);
-console.info('[ACH 1.2.35] Loaded. Alt+Shift+D in the game logs structural counts.');
+console.info('[ACH 1.2.36] Loaded. Alt+Shift+D in the game logs structural counts.');
 schedule();
 })();
 
@@ -2174,7 +2263,7 @@ function expiredPick(row,now,wasHidden=false){
 }
 let marked=new Set(),labels=new Map(),queued=false,lastSkill=null,skillSource="unavailable",inputCounts={};
 // Expose only the skill and counts, not target identities or response contents.
-window.ACH_PICKPOCKET_DIAGNOSTICS=()=>({version:'1.2.35',onPickpocketing:route(),skill:route()?lastSkill:null,skillSource:route()?skillSource:null,inputs:route()?{...inputCounts}:null,markedElements:route()?marked.size:0,colors:route()?[...marked].reduce((a,e)=>{const c=e.getAttribute(ATTR);if(c)a[c]=(a[c]||0)+1;return a;},{}):{}});
+window.ACH_PICKPOCKET_DIAGNOSTICS=()=>({version:'1.2.36',onPickpocketing:route(),skill:route()?lastSkill:null,skillSource:route()?skillSource:null,inputs:route()?{...inputCounts}:null,markedElements:route()?marked.size:0,colors:route()?[...marked].reduce((a,e)=>{const c=e.getAttribute(ATTR);if(c)a[c]=(a[c]||0)+1;return a;},{}):{}});
 function clear(){for(const e of marked)e.removeAttribute(ATTR);marked.clear();for(const label of labels.values())label.remove();labels.clear();for(const row of hiddenExpired)row.removeAttribute(EXPIRED);hiddenExpired.clear();expiryObserved=new WeakMap();}
 function attemptButton(row){
  return [...row.querySelectorAll('button,[role="button"],[class*="actionButton"]')].find(el=>[el.textContent,el.getAttribute('aria-label'),el.getAttribute('title')].some(text=>/^pickpocket\b/.test(clean(text))));
@@ -2307,7 +2396,7 @@ function addCSS(){if(document.getElementById(CSS))return;const st=make('style');
 `; (document.head||document.documentElement).append(st);}
 function build(id){const panel=make('details');panel.id=ID;panel.dataset.achHelpRoute=id;panel.append(make('summary','ACH — Help & colour guide'));const body=make('div');body.className='ach-help-body';const current=make('p','Current crime: '+guides.find(g=>g.id===id).title.replace(' helper',''));current.className='ach-help-current';body.append(current);
  for(const guide of [...guides.filter(g=>g.id===id),...guides.filter(g=>g.id!==id)]){const section=make('section');section.dataset.achHelpTopic=guide.id;section.append(make('h4',guide.title),make('p',guide.intro));if(guide.legend){const legend=make('div');legend.className='ach-help-legend';for(const [key,name,description] of guide.legend){const row=make('div');row.className='ach-help-key';const dot=make('span');dot.className='ach-help-dot';dot.setAttribute('aria-hidden','true');dot.style.setProperty('--ach-help-swatch',({green:'#36d467',yellow:'#ffe22e',orange:'#ffab38',red:'#ff5151'})[key]);const text=make('span');text.append(make('strong',name+' — '),document.createTextNode(description));row.append(dot,text);legend.append(row);}section.append(legend);}section.append(list(guide.items));body.append(section);}
- const general=make('section');general.append(make('h4','General information & troubleshooting'),list(rules));body.append(general);if(id==='scamming'||id==='arson'){const diagnostic=make('button','Show / copy mobile layout report');diagnostic.type='button';diagnostic.style.cssText='margin:8px 0;max-width:100%;white-space:normal;padding:8px';diagnostic.addEventListener('click',()=>{let output=body.querySelector('.ach-layout-report');if(!output){output=make('textarea');output.className='ach-layout-report';output.readOnly=true;output.rows=8;output.style.cssText='display:block;width:100%;box-sizing:border-box;font-size:12px';diagnostic.after(output);}const data=window.ACH_LAYOUT_REPORT?.();output.value=JSON.stringify(data||{},null,2);output.focus();output.select();try{if(navigator.clipboard?.writeText)navigator.clipboard.writeText(output.value).catch(()=>{});}catch{}});body.append(make('p','If a highlight is missing, open the native popup first, then use this report. It contains structural counts and class names, not email addresses, account details, API keys or game response contents.'),diagnostic);}const version=make('p','Advanced Crime Helper v1.2.35 • Estimates, not guaranteed outcomes.');version.className='ach-help-version';body.append(version);panel.append(body);return panel;}
+ const general=make('section');general.append(make('h4','General information & troubleshooting'),list(rules));body.append(general);if(id==='scamming'||id==='arson'){const diagnostic=make('button','Show / copy mobile layout report');diagnostic.type='button';diagnostic.style.cssText='margin:8px 0;max-width:100%;white-space:normal;padding:8px';diagnostic.addEventListener('click',()=>{let output=body.querySelector('.ach-layout-report');if(!output){output=make('textarea');output.className='ach-layout-report';output.readOnly=true;output.rows=8;output.style.cssText='display:block;width:100%;box-sizing:border-box;font-size:12px';diagnostic.after(output);}const data=window.ACH_LAYOUT_REPORT?.();output.value=JSON.stringify(data||{},null,2);output.focus();output.select();try{if(navigator.clipboard?.writeText)navigator.clipboard.writeText(output.value).catch(()=>{});}catch{}});body.append(make('p','If a highlight is missing, open the native popup first, then use this report. It contains structural counts and class names, not email addresses, account details, API keys or game response contents.'),diagnostic);}const version=make('p','Advanced Crime Helper v1.2.36 • Estimates, not guaranteed outcomes.');version.className='ach-help-version';body.append(version);panel.append(body);return panel;}
 let previous=null,panel=null,queued=false,wasOpen=false;
 function render(){if(!active())return;const id=route();if(id!==previous){panel?.remove();panel=null;wasOpen=false;previous=id;}if(!id)return;const anchor=anchorFor(id);if(!anchor||!anchor.parentElement){if(panel?.isConnected){wasOpen=panel.open;panel.remove();}return;}addCSS();if(!panel){panel=build(id);panel.open=wasOpen;}if(panel.parentElement!==anchor.parentElement||panel.nextElementSibling!==anchor){anchor.before(panel);}if(id==='scamming'){let status=panel.querySelector('.ach-scam-status');if(!status){status=make('p');status.className='ach-scam-status';panel.querySelector('.ach-help-current').after(status);}const d=window.ACH_DIAGNOSTICS?.();const c=d?.counters||{};const msg='Foreground: '+(d?.foreground?'yes':'no')+' • Fetch hook: '+(d?.fetchHook?'yes':'no')+' • Requests: '+(c.requests??0)+' • Responses: '+(c.responses??0)+' • Scam responses: '+(c.scamResponses??0)+' • Skipped: '+(c.skipped??0)+' • Errors: '+(c.errors??0)+' • Rings: '+(d?.scammingMarks??0)+' • Boards matched: '+(c.matchedRows??0)+' • No board: '+(c.scamNoBoard??0)+' • No target match: '+(c.scamUnmatched??0)+' • No qualifying move: '+(c.scamNoAdvice??0)+' • Button unavailable: '+(c.scamNoButton??0)+' • Extended opening routes: '+(c.scamOpeningRetries??0)+' • Compact popup: '+(d?.scamCompactPopup?'linked':'not linked');if(status.textContent!==msg)status.textContent=msg;}if(id==='arson'){let status=panel.querySelector('.ach-arson-status');if(!status){status=make('p');status.className='ach-arson-status';panel.querySelector('.ach-help-current').after(status);}const d=window.ACH_DIAGNOSTICS?.(),c=d?.counters||{};const msg='Foreground: '+(d?.foreground?'yes':'no')+' • Fetch hook: '+(d?.fetchHook?'yes':'no')+' • Arson responses: '+(c.arsonResponses??0)+' • Menus: '+(d?.arsonMenus??0)+' • Slots: '+(c.inventorySlots??0)+' • Jobs matched: '+(c.arsonJobMatches??0)+' • Marks: '+(d?.arsonMarks??0)+' • Errors: '+(c.errors??0)+(d?.arsonError?' • Render error':'');if(status.textContent!==msg)status.textContent=msg;}if(id==='pickpocketing'){let status=panel.querySelector('.ach-pick-skill-status');if(!status){status=make('p');status.className='ach-pick-skill-status';panel.querySelector('.ach-help-current').after(status);}const d=window.ACH_PICKPOCKET_DIAGNOSTICS?.();const skill=d?.skill;const message=(skill==null?'Detected Pickpocketing skill: unavailable (conservative guide fallback colours).':'Detected Pickpocketing skill: '+skill+' ('+d.skillSource+')')+(d?.inputs?' • Targets: '+d.inputs.targets+' • Green: '+d.inputs.green+' • Missing build: '+d.inputs.missingBuild+' • Missing activity: '+d.inputs.missingActivity+' • Reference: '+(d.inputs.reference||0)+' • Estimated: '+(d.inputs.estimated||0)+' • Changed from reference: '+(d.inputs.adjusted||0)+' • Unknown: '+(d.inputs.unmatched||0):'');if(status.textContent!==message)status.textContent=message;}}
 function schedule(){if(queued||!active())return;if(!route()&&!panel)return;queued=true;achMicrotask(()=>{queued=false;try{render();}catch(e){console.warn('[ACH Help] render error',e?.name);}});}
